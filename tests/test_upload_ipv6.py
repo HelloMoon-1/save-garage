@@ -101,10 +101,11 @@ class LocalIPv6Tests(unittest.TestCase):
         self.assertEqual(logs, [app.UPLOAD_POWER_LOG[request], app.UPLOAD_POWER_LOG[signal],
                                 'The control connection ended before the first file finished.'])
         logs.clear()
-        self.upload_stages([request, signal, sent, '[data] connection from example', '[data] connection from example',
+        self.upload_stages([request, signal, sent, "[data] connection from ('fe80::9', 54321, 0, 2)",
+                            "[data] connection from ('fe80::9', 54322, 0, 2)",
                             'GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0xb3',
                             'response complete cmd=0x94'], logs=logs)
-        self.assertEqual(logs, [*app.UPLOAD_POWER_LOG.values(), 'The PS5 opened the data connection.'])
+        self.assertEqual(logs, [*app.UPLOAD_POWER_LOG.values(), '[data] connection from the PS5 over IPv6'])
 
     def test_empty_control_close_waits_without_prompting_to_delete(self):
         close = '[cmd] response complete cmd=0x94'

@@ -2168,16 +2168,19 @@ def job_upload(target=None):
     waiting_for_data = False
     data_seen = False
     disconnects = 0
-    data_reported = False
+    data_notes = set()
     for line in upload_lines(p.stdout, lambda: drain_until):
         line = line.rstrip(); low = line.lower()
         if low in UPLOAD_POWER_LOG:
             log(UPLOAD_POWER_LOG[low])
         elif low.startswith('[tcp] connection from'):
-            data_reported = False
-        elif low.startswith('[data] connection from') and not data_reported:
-            log('The PS5 opened the data connection.')
-            data_reported = True
+            data_notes.clear()
+            log(connection_note(line))
+        elif low.startswith('[data] connection from'):
+            note = connection_note(line)
+            if note not in data_notes:
+                log(note)
+                data_notes.add(note)
         elif low.startswith('[cmd] session ended:') and not files and not closed:
             log('The control connection ended before the first file finished.')
         hint = upload_network_hint(line)
@@ -2187,8 +2190,6 @@ def job_upload(target=None):
             continue
         if 'srch' in low or not line:
             continue
-        if '[data] connection from' in low or '[tcp] connection from' in low:
-            log(connection_note(line))
         if 'session ended' in low or 'connection ended' in low or 'traceback' in low or 'error' in low:
             refused_key_request(t0)             # a channel closed because GarlicSaves turned its key request down
         if 'could not read windows network adapters' in low:
