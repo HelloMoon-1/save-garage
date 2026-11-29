@@ -30,6 +30,27 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(sessions, {device + '/' + date: preferred})
             self.assertEqual(app.backup_slots(preferred), {'SARC0004': ''})
 
+    def test_offline_endpoints_remain_private_with_lan_enabled(self):
+        from types import SimpleNamespace
+        import ipaddress
+        request = SimpleNamespace(client_address=('192.0.2.2', 9999), headers={'Host': 'localhost'})
+        with patch.object(app, 'ALLOW_NETS', [ipaddress.ip_network('0.0.0.0/0')]):
+            for path in ('/api/local-file', '/api/local-open?name=SARC0004', '/api/open-history',
+                         '/api/offline-backups', '/api/open-backup-slot', '/api/recover-slot'):
+                request.path = path
+                self.assertFalse(app.H._local_only(request))
+            request.path = '/api/state'
+            self.assertTrue(app.H._local_only(request))
+            request.path = '/api/offline-backups'
+            request.client_address = ('127.0.0.1', 9999)
+            self.assertTrue(app.H._local_only(request))
+
+    def test_recovery_keeps_the_source_download_date(self):
+        original = Path('sessions/20261125-175836')
+        recovery = original / 'recoveries/1234'
+        self.assertEqual(app.source_snapshot(original), original)
+        self.assertEqual(app.source_snapshot(recovery), original)
+
     def test_reject_truncation_bad_sections_and_version(self):
         ids = (app.money.SEC_INV, app.money.SEC_STAT, app.money.SEC_LEDGER)
         offset = 16 + 20 * len(ids)
@@ -42,7 +63,7 @@ class RecoveryTests(unittest.TestCase):
         struct.pack_into('<I', overlap, 48, offset)
         with patch.object(app.money, 'scan'):
             app.validate_recovery(good, good)
-            for bad in (good[:-1], good[:20], good.replace(b'{}', b'!!'), duplicate, overlap,
+            for bad in (good[:-1], good[:20], good + b'junk', good.replace(b'{}', b'!!'), duplicate, overlap,
                         good[:4] + b'XXXX' + good[8:]):
                 with self.subTest(length=len(bad)), self.assertRaises(app.Fail) as failure:
                     app.validate_recovery(bytes(bad), good)
@@ -60,7 +81,7 @@ class RecoveryTests(unittest.TestCase):
             for name in names:
                 (live / name).write_bytes(b'abc')
                 (orig / name).write_bytes(b'abc')
-            records = [{'file': name, 'size': 3} for name in names]
+            records = [{'file': name, 'size': 3, 'sha256': app.backup_digest(live / name)} for name in names]
             (meta / 'manifest.json').write_text(json.dumps({'4': {'files': records}}))
             def ready():
                 return app.backup_ready(sess, 'user', 'title', 4)
@@ -68,6 +89,10 @@ class RecoveryTests(unittest.TestCase):
             (orig / names[1]).write_bytes(b'x')
             self.assertFalse(ready())
             (orig / 'sizes.json').write_text(json.dumps({names[0]: 3, names[1]: 1}))
+            self.assertFalse(ready())
+            (orig / 'hashes.json').write_text(json.dumps({name: app.backup_digest(orig / name) for name in names}))
             self.assertTrue(ready())
+            (live / names[1]).write_bytes(b'bad')
+            self.assertFalse(ready())
             (live / names[1]).unlink()
             self.assertFalse(ready())

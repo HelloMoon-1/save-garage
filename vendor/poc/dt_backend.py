@@ -317,8 +317,9 @@ def download(options, reuse_save=None):
                 progress(0)
             for index, (entry_id, path, size, _) in enumerate(selected_rows, 1):
                 emit("status", step=4, message=f"Downloading entry {entry_id} ({index}/{len(selected_rows)}).")
-                if reuse_save and reuse_save(output, entry_id, path):
-                    emit("reused", entryId=entry_id, message="Matched save metadata and verified local original hashes.")
+                source = reuse_save(output, entry_id, path) if reuse_save else None
+                if source:
+                    emit("reused", entryId=entry_id, sourceDate=source, message="Matched save metadata and verified local original hashes.")
                     if progress and isinstance(size, int) and size >= 0:
                         progress(size)
                     continue

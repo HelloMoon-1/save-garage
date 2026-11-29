@@ -63,7 +63,7 @@ class Stdin:
 
 sys.stdin = Stdin()
 try:
-    B.download(opts, reuse_save=slotreuse.reuse_entry if opts.pop('reuseDownloads', True) else None)
+    B.download(opts, reuse_save=slotreuse.reuse_entry if opts.pop('reuseDownloads', False) else None)
 except Exception as exc:
     emit('error', message='%s: %s' % (type(exc).__name__, exc))
     raise SystemExit(1)

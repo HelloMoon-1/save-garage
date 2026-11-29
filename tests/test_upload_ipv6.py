@@ -112,6 +112,16 @@ class LocalIPv6Tests(unittest.TestCase):
         self.assertEqual(calls[-1].args, ('waiting_console',))
         self.assertEqual(calls[-1].kwargs, {'hint': 'upload_no_files_yet'})
 
+    def test_empty_finished_session_still_prompts_retry(self):
+        stages = self.upload_stages(['response complete cmd=0xb3', 'response complete cmd=0x94'], ended=False)
+        self.assertEqual(stages[-1].kwargs.get('hint'), 'upload_no_files_yet')
+
+    def test_reconnect_after_finished_files_keeps_receipts(self):
+        stages = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0',
+                                    'response complete cmd=0xb3', '[tcp] connection from console',
+                                    'response complete cmd=0x94'])
+        self.assertEqual(stages[-1].args, ('uploaded',))
+
     def test_file_activity_clears_empty_close_hint_on_retry(self):
         lines = ['[cmd] response complete cmd=0x94', '[data] GFP5 id=1 type=0 path=save size=8',
                  '[data] GFP5 file complete id=1 bytes=8 path=save0', '[cmd] response complete cmd=0xb3',

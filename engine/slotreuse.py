@@ -40,13 +40,52 @@ def remember_download(sess, entry, owner, title):
     stamp = identity(lib, entry, owner, title)
     if stamp:
         manifest = json.loads((lib / 'Transfer-Metadata' / str(entry) / 'manifest.json').read_text('utf-8'))
-        (sess / 'orig/download.json').write_text(json.dumps({'stamp': stamp, 'manifest': manifest}), 'utf-8')
+        (sess / 'orig/download.json').write_text(json.dumps({'version': 2, 'stamp': stamp, 'manifest': manifest}), 'utf-8')
 
 
-def invalidate_group(sess, owner, title):
-    marker = sess.parent.parent / 'slot-cache' / owner / title / 'transfer-started'
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.touch()
+def invalidate_group(sessions, owner, title):
+    for marker in sessions.glob('????????-??????/orig/download.json'):
+        if (marker.parents[1] / 'lib/Saves' / owner / title).is_dir():
+            # Keep the original digests used to verify old backups before dropping reuse metadata.
+            hashes_path = marker.parent / 'hashes.json'
+            if not hashes_path.exists():
+                try:
+                    entries = json.loads(marker.read_text('utf-8'))['manifest']
+                    rows = [row for key, entry in entries.items() if key.isdigit() for row in entry['files']]
+                    hashes = {row['file']: row['sha256'] for row in rows}
+                    if hashes and set(hashes) == {p.name for p in marker.parent.glob('sdimg_*')}:
+                        with tempfile.NamedTemporaryFile(mode='w', dir=marker.parent, delete=False) as fp:
+                            json.dump(hashes, fp)
+                        os.replace(fp.name, hashes_path)
+                except (ValueError, KeyError, TypeError):
+                    pass
+            marker.unlink(missing_ok=True)
+
+
+def private_dir(path):
+    if not path.is_dir():
+        private_dir(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def account_key(account):
+    return hashlib.sha256(account.encode()).hexdigest()
+
+
+def prune_cache(root):
+    # Evict the oldest files first. An incomplete entry becomes a cache miss.
+    files = sorted((p for p in root.rglob('*') if p.is_file()),
+                   key=lambda p: p.stat().st_mtime)
+    total = sum(p.stat().st_size for p in files)
+    for p in files:
+        if total <= 512 * 1024 * 1024:
+            break
+        total -= p.stat().st_size
+        p.unlink(missing_ok=True)
+    for folder in sorted((p for p in root.rglob('*') if p.is_dir()), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
 
 
 def reuse_entry(lib, entry, path):
@@ -63,14 +102,12 @@ def reuse_entry(lib, entry, path):
         return False
     if not stamp:
         return False
-    barrier = lib.parent.parent.parent / 'slot-cache' / owner / title / 'transfer-started'
-    cutoff = barrier.stat().st_mtime_ns if barrier.exists() else 0
     for marker in sorted(lib.parent.parent.glob('????????-??????/orig/download.json'), reverse=True):
         try:
-            if marker.stat().st_mtime_ns <= cutoff:
+            if (marker.parents[1] / 'uploaded').exists():
                 continue
             snapshot = json.loads(marker.read_text('utf-8'))
-            if snapshot['stamp'] != stamp:
+            if snapshot.get('version') != 2 or snapshot['stamp'] != stamp:
                 continue
             manifest = snapshot['manifest']
             rows = manifest[str(entry)]['files']
@@ -97,32 +134,35 @@ def reuse_entry(lib, entry, path):
                     transfer.mkdir(parents=True, exist_ok=True)
                     staged.rename(dest)
                     (transfer / 'manifest.json').write_text(json.dumps(manifest), 'utf-8')
-                    return True
+                    return marker.parents[1].name
         except (ValueError, KeyError, OSError, TypeError):
             continue
     return False
 
 
-def scope(sess, owner, title, name):
+def scope(console, owner, title, name):
     if (not re.fullmatch('[0-9a-fA-F]{8}', owner) or not re.fullmatch('PPSA[0-9]{5}', title)
             or not re.fullmatch(r'sdimg_(?:SAVEDATASARC[0-9]+|sce_sdmemory)', name)):
         raise ValueError('invalid cache scope')
-    return sess.parent.parent / 'slot-cache' / owner / title / name
+    return console / 'slot-cache' / 'v2' / account_key(owner) / title / name
 
 
 def remember_pair(cache, image, folder, account):
     encrypted = digest(image)
     plain = tree_hash(folder)
-    cache.mkdir(parents=True, exist_ok=True)
+    private_dir(cache)
     dest = cache / encrypted
     with tempfile.TemporaryDirectory(dir=cache) as temp:
         valid = (dest / 'proof').is_file() and (dest / 'image').is_file() and (
-            (dest / 'proof').read_text('ascii') == plain and tree_hash(dest / 'dec') == plain
+            (dest / 'proof').read_text('ascii') == plain and (dest / 'dec').is_dir() and tree_hash(dest / 'dec') == plain
             and digest(dest / 'image') == encrypted)
         if not valid:
             work = Path(temp) / 'pair'
             work.mkdir()
             shutil.copytree(folder, work / 'dec')
+            if os.name == 'posix':
+                for directory, _, _ in os.walk(work):
+                    os.chmod(directory, 0o700)
             shutil.copyfile(image, work / 'image')
             (work / 'proof').write_text(plain, 'ascii')
             if dest.exists():
@@ -130,13 +170,15 @@ def remember_pair(cache, image, folder, account):
             work.rename(dest)
         link = Path(temp) / 'index'
         link.write_text(encrypted, 'ascii')
-        os.replace(link, cache / (account + '-' + plain))
+        os.replace(link, cache / (account_key(account) + '-' + plain))
+    if cache.parent.parent.parent.name == 'v2':
+        prune_cache(cache.parent.parent.parent)
 
 
 def cached_dec(cache, image, dest):
     key = digest(image)
     folder = cache / key / 'dec'
-    if not folder.is_dir() or dest.exists():
+    if not folder.is_dir() or not (folder.parent / 'proof').is_file() or dest.exists():
         return False
     if tree_hash(folder) != (folder.parent / 'proof').read_text('ascii'):
         return False
@@ -150,7 +192,7 @@ def cached_dec(cache, image, dest):
 
 def cached_image(cache, folder, account):
     plain = tree_hash(folder)
-    index = cache / (account + '-' + plain)
+    index = cache / (account_key(account) + '-' + plain)
     if index.is_file():
         key = index.read_text('ascii')
         if re.fullmatch('[0-9a-f]{64}', key):

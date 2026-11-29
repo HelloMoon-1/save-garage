@@ -34,7 +34,7 @@ The whole app state, polled about once a second by the UI.
   "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged"}],   // story saves left out: "damaged" or "layout"
   "users": [{"id": "1447854d", "name": "Name"}],   // the users of the PS5 the session came from (its transfer data)
   "fileCount": 11,                                    // saves of the downloaded account, all of which go back to the PS5
-  "version": "1.36.0",
+  "version": "1.36.1",
   "canQuit": false,                                   // true in the desktop builds
   "update": {"auto": true, "mode": "install", "why": null, "flavour": "windows", "status": "ready", "current": "1.30.0",
              "latest": "1.30.1", "error": null, "progress": null, "total": null, "checked": 1795651200, "installed": null,
@@ -149,6 +149,15 @@ off, and those caps and flags are read-only themselves; the skill slots of a cha
 slot 24 to 100; an armour part's fArmour goes up to its fMaxArmour, and fMaxArmour up to 150. FogOfWar is read-only
 (the World tab reveals the map), and so is ScriptCharacterPhysique (the World tab sets the levels in it).
 
+## Download reuse
+
+A download fetches fresh images unless the client explicitly sends a boolean `reuse: true`.
+With this option, the source download date is returned in `reuseSummary.sourceDate`.
+Returning a save invalidates matching download markers. Reused sessions are never automatically restored.
+The versioned per-slot and signed-image caches live under the console data folder, with hashed account paths,
+private directories (0700 on POSIX), and a 512 MiB file budget per cache. Old caches may be removed while
+the application is closed. Original backups live separately.
+
 ## POST endpoints
 
 | Path | Body | What it does |
@@ -185,6 +194,10 @@ or `false`, bank only) also takes those Family Savings boxes and their money row
 so BuckMe's limit is the game's own again; with the same amount it changes nothing else. Errors come back as HTTP 409
 `{"error": "<code>", "detail": "…"}`. `/api/pair`, `/api/download`, `/api/patch` and `/api/upload` go through
 GarlicSaves and are refused with `not_signed_in` until Save Garage is signed in.
+
+During send-back, `waiting_receipts` allows cancellation while the last file receipts arrive (120 seconds of inactivity).
+A close before any file arrives keeps the job waiting with the `upload_no_files_yet` hint.
+A partial or mismatched set of files fails with `upload_incomplete`.
 
 ### Download errors
 
@@ -405,6 +418,18 @@ folder, written with mode 600 (a `config.json` holding a sign-in that others can
 (engine/bootstrap.py) never write to the data folder's `config.json`. The `workerKey` setting of versions before 1.30.0
 is no longer read.
 
+## Local decrypted files and transfer reuse
+
+`POST /api/local-open?name=SARC0000` accepts raw application/octet-stream JSAV data (up to 32 MiB); `memory.dat` is also accepted. The response is the editor state with `localEdit: true`. Use the normal slot, preview and patch APIs. Include the current `selectionId` in the patch. This mode stores local edits without signing in or packaging for a console. Export with `GET /api/local-file?selectionId=…`. Close with `POST /api/local-close` and the same selection ID. Use the existing recover-slot endpoint to package the saved result for a selected destination.
+
+`GET /api/local-library` lists saved local edits. Reopen an entry with `POST /api/local-reopen` and its `id`. For a selected console, `GET /api/local-history` lists earlier downloads. `POST /api/open-history` takes the selected `session` and checks its local files before opening.
+
+`POST /api/download` accepts `{"reuse": false}` to force a new console transfer. Service-side work is skipped on validated local content matches. An actual return to the console still includes every retained slot.
+
+
+
+The offline library endpoints accept loopback clients only. GET /api/offline-backups lists downloads; pass ?backup=ID for its slot names. POST /api/open-backup-slot takes backup and name. GET /api/local-history includes sent session IDs. GET /api/state includes draftSession (stable across reopening a session) and snapshot.date, older, and sent. A recovery copy is stored under the original download’s recoveries directory and excluded from automatic restore. The local_saved stage means edits are written locally.
+
 ## Updates
 
 `state.update` is what engine/updater.py reports (README.md, "Updates", tells users the same):
@@ -436,11 +461,3 @@ this build, or files missing), `network` (the download didn't finish), `disk`, `
 `start_failed` (the new version didn't answer `/api/state` within 90 s, or stopped before it did, so the old version
 was put back) or `internal`. A version that didn't start or couldn't be installed (`start_failed`, `install_failed`)
 is not tried again; the other failures are retried at the next check.
-
-### Local decrypted files and transfer reuse
-
-`POST /api/local-open?name=SARC0000` accepts raw application/octet-stream JSAV data (up to 32 MiB); `memory.dat` is also accepted. The response is the editor state with `localEdit: true`. Use the normal slot, preview and patch APIs. Include the current `selectionId` in the patch. This mode stores local edits without signing in or packaging for a console. Export with `GET /api/local-file?selectionId=…`. Close with `POST /api/local-close` and the same selection ID. Use the existing recover-slot endpoint to package the saved result for a selected destination.
-
-`GET /api/local-library` lists saved local edits. Reopen an entry with `POST /api/local-reopen` and its `id`. For a selected console, `GET /api/local-history` lists earlier downloads. `POST /api/open-history` takes the selected `session` and checks its local files before opening.
-
-`POST /api/download` accepts `{"reuse": false}` to force a new console transfer. Service-side work is skipped on validated local content matches. An actual return to the console still includes every retained slot.

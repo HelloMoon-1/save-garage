@@ -1,6 +1,7 @@
 # Save Garage - Copyright (C) 2026 CoreyLyu76 (gta6-save-editor) and NotHGM - GNU GPL v3; NotHGM's parts also carry
 # the additional terms in NOTICE. See LICENSE.
 """Save Garage local service. The web UI only talks to the /api endpoints here; see docs/API.md."""
+from functools import lru_cache
 import json, os, sys, subprocess, threading, time, shutil, struct, zipfile, sqlite3, mimetypes, re, traceback, ipaddress, math, secrets, hashlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -28,7 +29,7 @@ else:
 DATA = APP_SUPPORT / 'MoonSlot' if DESKTOP else ROOT / 'data'
 # GarlicTransfer (Electron) user-data folder, used to reuse a pairing it already made.
 GT_DIR = Path.home() / 'Library' / 'Application Support' / 'garlic-transfer' if MAC else Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
-VERSION = '1.36.0'
+VERSION = '1.36.1'
 MAX_RECOVERY = 32 * 1024 * 1024
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
@@ -668,7 +669,7 @@ def decrypt_slots(sess, images, owner=None, title=None):
     for image in images:
         dest = sess / 'dec' / image.name
         try:
-            cache = slotreuse.scope(sess, owner, title, image.name) if owner and title else None
+            cache = slotreuse.scope(console_dir(), owner, title, image.name) if owner and title else None
             if cache and slotreuse.cached_dec(cache, image, dest):
                 if not garlic.valid_decrypted_slot(dest, image.name):
                     raise ValueError('invalid cached slot')
@@ -677,8 +678,10 @@ def decrypt_slots(sess, images, owner=None, title=None):
                     SERVICE_SLOTS[image.name] = {'operation': 'decrypt', 'status': 'reused'}
                 log('Reused decrypted slot ' + image.name)
                 continue
-        except (OSError, ValueError, money.SaveError, KeyError):
-            log('Cached slot could not be reused: ' + image.name)
+        except Exception as exc:
+            log('Cached slot could not be reused: %s (%r)' % (image.name, exc))
+            if dest.is_dir():
+                shutil.rmtree(dest)
         misses.append(image)
     images = misses
     start = 0
@@ -719,7 +722,7 @@ def decrypt_slots(sess, images, owner=None, title=None):
                     slots.append(slot)
                     if owner and title:
                         try:
-                            slotreuse.remember_pair(slotreuse.scope(sess, owner, title, image.name), image,
+                            slotreuse.remember_pair(slotreuse.scope(console_dir(), owner, title, image.name), image,
                                                     Path(slot['dir']), slot['account'])
                         except (OSError, ValueError):
                             log('Local cache unavailable for ' + image.name)
@@ -833,7 +836,7 @@ def copy_to_user(sess, lib, entry_id, target):
     work.mkdir(parents=True)
     out = []
     fresh = []
-    account_cache = sess.parent.parent / 'resigned-cache' / owner / title / target / account
+    account_cache = console_dir() / 'resigned-cache' / 'v2' / slotreuse.account_key(owner) / title / slotreuse.account_key(target) / slotreuse.account_key(account)
     for i, src in enumerate(sources):
         with LOCK:
             JOB['progress'] = {'files': i, 'total': len(sources)}
@@ -877,7 +880,7 @@ def copy_to_user(sess, lib, entry_id, target):
             raise Fail('resign_failed', 'the copy is still signed for another account')
     for src, cachefile in fresh:
         try:
-            cachefile.parent.mkdir(parents=True, exist_ok=True)
+            slotreuse.private_dir(cachefile.parent)
             with tempfile.TemporaryDirectory(dir=cachefile.parent) as tmp:
                 staged = Path(tmp) / 'image'
                 shutil.copyfile(src, staged)
@@ -885,6 +888,7 @@ def copy_to_user(sess, lib, entry_id, target):
                 checksum.write_text(slotreuse.digest(staged), 'ascii')
                 os.replace(staged, cachefile)
                 os.replace(checksum, cachefile.with_suffix('.sha256'))
+            slotreuse.prune_cache(console_dir() / 'resigned-cache' / 'v2')
         except OSError:
             log('Could not cache a re-signed slot.')
     new_id = register_copy(lib, entry_id, entry, target, title, out)
@@ -1222,7 +1226,7 @@ def restore_session(resume=False, selected_session=None):
         age = time.time() - time.mktime(time.strptime(sess.name, '%Y%m%d-%H%M%S'))
     except ValueError:
         return
-    if not selected_session and (age > RESTORE_HOURS * 3600 or (sess / 'uploaded').exists()):
+    if not selected_session and (age < 0 or age > RESTORE_HOURS * 3600 or (sess / 'uploaded').exists() or (sess / 'reused-from.txt').exists()):
         return
     lib = sess / 'lib'
     db = sqlite3.connect((lib / 'Transfer-Metadata' / 'metadata.db').as_uri() + '?mode=ro', uri=True)
@@ -1350,6 +1354,7 @@ def download_try(opts):
                 JOB['progress'] = {'files': r['files'], 'bytes': ev['received'], 'totalBytes': ev['totalBytes']}
         elif t == 'reused':
             r.setdefault('reusedEntries', []).append(ev.get('entryId'))
+            r.setdefault('reuseDates', {})[ev['entryId']] = ev.get('sourceDate')
             log('Reused original save images after comparing console metadata and local SHA-256.')
         elif t == 'powerRequired':
             at('need_power', needPower=True)
@@ -1414,7 +1419,7 @@ def pause(seconds):
             JOB['wait'] = None
 
 
-def job_download(reuse=True):
+def job_download(reuse=False):
     c = STATE['console']
     if not STATE['paired']:
         raise Fail('not_paired')
@@ -1482,9 +1487,13 @@ def job_download(reuse=True):
     (sess / 'orig').mkdir()
     for f in imgs:
         shutil.copyfile(f, sess / 'orig' / f.name)
+    (sess / 'orig/hashes.json').write_text(json.dumps({f.name: backup_digest(sess / 'orig' / f.name) for f in imgs}), 'utf-8')
     (sess / 'orig' / 'sizes.json').write_text(json.dumps({f.name: f.stat().st_size for f in imgs}), 'utf-8')
     try:
-        slotreuse.remember_download(sess, e['id'], owner, e['title'])
+        if e['id'] not in r.get('reusedEntries', []):
+            slotreuse.remember_download(sess, e['id'], owner, e['title'])
+        else:
+            (sess / 'reused-from.txt').write_text(r['reuseDates'][e['id']], 'ascii')
     except (OSError, ValueError, KeyError, sqlite3.Error):
         log('This download has no reusable metadata snapshot.')
     (sess / 'download-entry.txt').write_text(str(e['id']), 'utf-8')
@@ -1499,7 +1508,7 @@ def job_download(reuse=True):
     remember_skipped(sess, skipped)
     slots.sort(key=lambda s: s['file'])
     with LOCK:
-        STATE['reuseSummary'] = {'localGroup': e['id'] in r.get('reusedEntries', []),
+        STATE['reuseSummary'] = {'sourceDate': r.get('reuseDates', {}).get(e['id']), 'localGroup': e['id'] in r.get('reusedEntries', []),
                                 'decrypted': sum(row['status'] == 'reused' for row in SERVICE_SLOTS.values()),
                                 'total': len(images)}
         STATE.update(session=str(sess), selectionId=secrets.token_hex(12), resumeDownload=None, user={'id': owner, 'name': uname}, entryId=e['id'], title=e['title'], users=ps5_users(lib), slots=slots, skipped=skipped, readyToUpload=False, fileCount=len(imgs))
@@ -1694,7 +1703,7 @@ def local_result(slot):
 
 
 def encrypt_and_import(sess, slot, mod, source_session=None):
-    cache = slotreuse.scope(source_session or sess, STATE['user']['id'], STATE['title'], slot['file'])
+    cache = slotreuse.scope(console_dir(), STATE['user']['id'], STATE['title'], slot['file'])
     try:
         saved = slotreuse.cached_image(cache, mod, slot['account'])
     except (OSError, ValueError):
@@ -1728,6 +1737,34 @@ def encrypt_and_import(sess, slot, mod, source_session=None):
     return Path(out)
 
 
+@lru_cache(maxsize=256)
+def _backup_digest(path, signature):
+    with path.open('rb') as stream:
+        result = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            result.update(chunk)
+        return result.hexdigest()
+
+
+def backup_digest(path):
+    info = path.stat()
+    return _backup_digest(path, (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+
+def snapshot_history():
+    history = {}
+    if STATE.get('console') and not STATE.get('localEdit'):
+        for root in (session_dir(), console_dir() / 'sessions'):
+            for path in root.glob('????????-??????'):
+                if re.fullmatch(r'[0-9]{8}-[0-9]{6}', path.name) and (path / 'orig').is_dir() and (path / 'dec').is_dir():
+                    history.setdefault(path.name, path)
+    return history
+
+
+def source_snapshot(session):
+    return session.parent.parent if session.parent.name == 'recoveries' else session
+
+
 def backup_ready(sess, user, title, entry_id):
     """Check the working set and local originals against the download manifest before suggesting deletion."""
     try:
@@ -1736,6 +1773,14 @@ def backup_ready(sess, user, title, entry_id):
         live = sess / 'lib/Saves' / user / title
         sizes_path = sess / 'orig/sizes.json'
         original_sizes = json.loads(sizes_path.read_text('utf-8')) if sizes_path.is_file() else {}
+        hashes_path = sess / 'orig/hashes.json'
+        if hashes_path.is_file():
+            hashes = json.loads(hashes_path.read_text('utf-8'))
+        else:
+            # Older downloads may still have their immutable download manifest.
+            marker = sess / 'orig/download.json'
+            rows = json.loads(marker.read_text('utf-8'))['manifest'][str(entry_id)]['files'] if marker.is_file() else records
+            hashes = {r['file']: r['sha256'] for r in rows}
         names = set()
         for row in records:
             name = row['file']
@@ -1744,6 +1789,8 @@ def backup_ready(sess, user, title, entry_id):
             names.add(name)
             size = int(row['size'])
             backup_size = int(original_sizes.get(name, size))
+            if backup_digest(live / name) != row['sha256'] or backup_digest(sess / 'orig' / name) != hashes.get(name):
+                return False
             if min(size, backup_size) <= 0 or (live / name).stat().st_size != size or (sess / 'orig' / name).stat().st_size != backup_size:
                 return False
         if original_sizes and names != set(original_sizes):
@@ -1770,7 +1817,7 @@ def validate_recovery(data, template=None):
             end = start + size
             json.loads(data[start:end])
         tail = money._load(template)[4] if template is not None else b']\r\n}'
-        if not {money.SEC_INV, money.SEC_LEDGER, money.SEC_STAT} <= ids or data[end:end+len(tail)] != tail:
+        if not {money.SEC_INV, money.SEC_LEDGER, money.SEC_STAT} <= ids or data[end:end+len(tail)] != tail or any(data[end+len(tail):]):
             raise ValueError
         money.scan(data)
     except (ValueError, KeyError, IndexError, TypeError, RecursionError, money.SaveError) as exc:
@@ -1787,6 +1834,8 @@ def job_recover(name, selection_id, data):
         sess = Path(STATE['session'])
         owner, title, entry_id = STATE['user']['id'], STATE['title'], STATE['entryId']
     stage('preparing')
+    if len(data) > (sess / 'orig' / name).stat().st_size:
+        raise Fail('invalid_recovery_file')
     validate_recovery(data, slot_bytes(slot))
     if not backup_ready(sess, owner, title, entry_id):
         raise Fail('incomplete_backup')
@@ -1797,7 +1846,7 @@ def job_recover(name, selection_id, data):
         log('The selected slot already contains this file; reusing its local image.')
         stage('ready_to_upload')
         return
-    with tempfile.TemporaryDirectory(prefix='.recovery-', dir=sess.parent) as scratch:
+    with tempfile.TemporaryDirectory(prefix='.recovery-', dir=source_snapshot(sess).parent) as scratch:
         dest = Path(scratch) / 'session'
         dest.mkdir()
         for folder in ('lib', 'dec', 'orig', 'before-recovery'):
@@ -1819,16 +1868,15 @@ def job_recover(name, selection_id, data):
         recovered = read_slot(name, folder)
         output = encrypt_and_import(dest, recovered, folder, source_session=sess)
         image = dest / 'lib/Saves' / owner / title / name
-        if not output.stat().st_size or not filecmp.cmp(output, image, shallow=False) or not backup_ready(dest, owner, title, entry_id):
+        if (not 0 < output.stat().st_size <= (sess / 'orig' / name).stat().st_size
+                or not filecmp.cmp(output, image, shallow=False) or not backup_ready(dest, owner, title, entry_id)):
             raise Fail('recovery_import_failed')
         with LOCK:
             if CANCEL.is_set() or selection_id != STATE.get('selectionId'):
                 raise Fail('recovery_interrupted')
-            timestamp = max(time.time(), time.mktime(time.strptime(sess.name, '%Y%m%d-%H%M%S')))
-            final = sess
-            while final.exists():
-                final = sess.parent / time.strftime('%Y%m%d-%H%M%S', time.localtime(timestamp))
-                timestamp += 1
+            recovery_root = source_snapshot(sess) / 'recoveries'
+            recovery_root.mkdir(mode=0o700, exist_ok=True)
+            final = recovery_root / secrets.token_hex(12)
             slots = [dict(recovered, modified=True, recovered=True) if s['file'] == name else dict(s) for s in STATE['slots']]
             for s in slots:
                 s['dir'] = str(final / 'dec' / s['file'])
@@ -1923,6 +1971,9 @@ UPLOAD_POWER_LOG = {
 }
 
 
+UPLOAD_RECEIPT_WAIT = 120
+
+
 def upload_lines(stream, deadline):
     """Read independent control/data notifications with a deadline only while draining a closed session."""
     events = queue.SimpleQueue()
@@ -1978,7 +2029,8 @@ def job_upload(target=None):
     if MAC:     # a Mac on Wi-Fi often misses the console's search broadcast, so the source announces itself
         env['DT_CONSOLE_IP'] = c['host']
     t0 = time.monotonic()
-    slotreuse.invalidate_group(sess, user['id'], STATE['title'])
+    for sessions in dict.fromkeys([session_dir(), console_dir() / 'sessions']):
+        slotreuse.invalidate_group(sessions, user['id'], STATE['title'])
     p = spawn(['poc.dt_source'], env=env)
     stage('waiting_console')
     files = 0; finished = False
@@ -2008,8 +2060,6 @@ def job_upload(target=None):
             continue
         if 'session ended' in low or 'connection ended' in low or 'traceback' in low or 'error' in low:
             refused_key_request(t0)             # a channel closed because GarlicSaves turned its key request down
-        if 'no ipv6 address on the network adapter' in low:
-            raise Fail('ipv6_needed', line)     # the PS5 asked for IPv6 data (issue #7) and this adapter has none
         if 'could not read windows network adapters' in low:
             raise Fail('adapter_query_failed', line)
         if 'psutil package is missing' in low:
@@ -2028,7 +2078,7 @@ def job_upload(target=None):
                 log('The console reconnected without opening the IPv6 data connection (TCP 1005).')
         if '[tcp] connection from' in low:
             # A new control connection starts a fresh attempt. Never pool receipts across attempts.
-            if files or finished or closed:
+            if (files or finished or closed) and not (finished and files == total):
                 completed.clear()
                 files, finished, closed = 0, False, False
                 with LOCK:
@@ -2039,7 +2089,7 @@ def job_upload(target=None):
         elif 'gfp5 id=' in low and ' path=' in low and files == 0:
             stage('transferring', hint=None)
         elif drain_until is not None and '[data] gfp5 chunk' in low:
-            drain_until = time.monotonic() + 120
+            drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
         elif 'gfp5 file complete' in low:
             match = re.search(r'GFP5 file complete id=(\d+) bytes=(\d+) path=(.+)$', line)
             if not match:
@@ -2048,21 +2098,22 @@ def job_upload(target=None):
             if expected.get(key) != int(match[2]):
                 raise Fail('upload_incomplete')
             if key not in completed and drain_until is not None:
-                drain_until = time.monotonic() + 120
+                drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
             completed.add(key)
             files = len(completed)
+            if files == 1 and not closed:
+                stage('transferring', hint=None)
             with LOCK:
-                if files == 1:
-                    JOB.update(stage='transferring', hint=None)
                 JOB['progress'] = {'files': files, 'total': total}
         elif 'response complete cmd=0xb3' in low:
             finished = True
         elif 'response complete cmd=0x94' in low:
             closed = True
-            if files or finished:
+            if files:
+                stage('waiting_receipts', hint=None)
                 # Data and control lines come from different threads. A late receipt or
                 # a new control connection can still arrive after this notification.
-                drain_until = time.monotonic() + 120
+                drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
             else:
                 # A control-session close does not report what is on the destination console.
                 with LOCK:
@@ -2077,12 +2128,12 @@ def job_upload(target=None):
         if closed and finished and files == total:
             break
     if files and (files != total or not finished or not closed):
-        raise Fail('upload_incomplete', f'{files}/{total}')
+        raise Fail('upload_incomplete', '%d/%d' % (files, total))
     if not (closed and finished and files == total):
         refused_key_request(t0)
         raise Fail('upload_failed', 'process ended')
     time.sleep(3)
-    (sess / 'uploaded').touch()                 # a download that was sent back is not picked up again
+    (source_snapshot(sess) / 'uploaded').touch()                 # a download that was sent back is not picked up again
     stage('uploaded')
     with LOCK:
         for slot in STATE['slots']:
@@ -2111,6 +2162,15 @@ def public_state():
                 it.pop('type', None)
         s['readyToUpload'] = s['readyToUpload'] or pending_slot_changes()
         s['backupReady'] = bool(s['session'] and s['user'] and backup_ready(Path(s['session']), s['user']['id'], s['title'], s['entryId']))
+        if s.get('session'):
+            active = Path(s['session'])
+            s['draftSession'] = hashlib.sha256(str(active).encode()).hexdigest()[:24]
+            if not s.get('localEdit'):
+                snapshot = source_snapshot(active)
+                marker = snapshot / 'reused-from.txt'
+                date = marker.read_text('ascii').strip() if marker.is_file() else snapshot.name
+                s['snapshot'] = {'date': date, 'sent': (snapshot / 'uploaded').exists(),
+                                 'older': date < max(snapshot_history(), default=snapshot.name)}
         s.pop('session', None)
         s['hasSession'] = bool(STATE['session'])
         if s['console']:
@@ -2149,6 +2209,11 @@ class H(BaseHTTPRequestHandler):
             client = ipaddress.ip_address(self.client_address[0])
         except ValueError:
             return False
+        path = urlsplit(self.path).path
+        if not client.is_loopback and (path.startswith('/api/local-') or path in
+                ('/api/open-history', '/api/recover-slot', '/api/offline-backups', '/api/open-backup-slot')
+                or (STATE.get('localEdit') and path.startswith('/api/'))):
+            return False
         if not any(client in net for net in ALLOW_NETS):
             return False
         host = (self.headers.get('Host') or '').split(':')[0]
@@ -2180,12 +2245,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {'files': local_edit_files()})
         if path == '/api/local-history':
             with LOCK:
-                folders = set()
-                if STATE.get('console') and not STATE.get('localEdit'):
-                    for root in (session_dir(), console_dir() / 'sessions'):
-                        folders.update(p.name for p in root.glob('*') if re.fullmatch(r'[0-9]{8}-[0-9]{6}', p.name)
-                                       and (p / 'dec').is_dir() and (p / 'orig').is_dir())
-                return self._send(200, {'sessions': sorted(folders, reverse=True)})
+                history = snapshot_history()
+                return self._send(200, {'sessions': sorted(history, reverse=True), 'sent': [k for k, p in history.items() if (p / 'uploaded').exists()]})
         if path == '/api/state':
             LAST_SEEN['t'] = time.time()
             return self._send(200, public_state())
@@ -2420,7 +2481,7 @@ class H(BaseHTTPRequestHandler):
             if path == '/api/pair':
                 return self._send(200, {'job': start_job('pair', job_pair)})
             if path == '/api/download':
-                return self._send(200, {'job': start_job('download', lambda: job_download(body.get('reuse', True) is not False))})
+                return self._send(200, {'job': start_job('download', lambda: job_download(body.get('reuse') is True))})
             if path == '/api/resume-download':
                 return self._send(200, {'job': start_job('download', resume_download)})
             if path == '/api/choose-account':

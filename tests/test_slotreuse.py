@@ -1,5 +1,4 @@
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -25,6 +24,7 @@ class SaveReuseTests(unittest.TestCase):
             slotreuse.remember_pair(cache, saved, dec, 'account')
             self.assertTrue(slotreuse.cached_dec(cache, saved, root / 'found'))
             self.assertIsNone(slotreuse.cached_image(cache, dec, 'different'))
+            self.assertFalse(any('account' in p.name for p in cache.rglob('*')))
             out = slotreuse.cached_image(cache, dec, 'account')
             self.assertEqual(out.read_bytes(), b'first')
             out.write_bytes(b'wrong')
@@ -48,7 +48,7 @@ class SaveReuseTests(unittest.TestCase):
             files = [{'file': image.name, 'size': 3, 'sha256': slotreuse.digest(image), 'path': path + image.name}]
             manifest = {'1': {'files': files}, 'files': files}
             marker = orig / 'download.json'
-            marker.write_text(json.dumps({'manifest': manifest, 'stamp': [100]}))
+            marker.write_text(json.dumps({'version': 2, 'manifest': manifest, 'stamp': [100]}))
             lib = sessions / '20261129-000000/lib'
             lib.mkdir(parents=True)
             with patch.object(slotreuse, 'identity', return_value=[101]):
@@ -57,9 +57,10 @@ class SaveReuseTests(unittest.TestCase):
                 image.write_bytes(b'bad')
                 self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
                 image.write_bytes(b'abc')
-                slotreuse.invalidate_group(lib.parent, owner, title)
-                os.utime(marker, (10, 10))
+                (orig.parent / 'lib/Saves' / owner / title).mkdir(parents=True)
+                slotreuse.invalidate_group(sessions, owner, title)
+                self.assertFalse(marker.exists())
                 self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
-                (Path(tmp) / 'slot-cache' / owner / title / 'transfer-started').unlink()
-                self.assertTrue(slotreuse.reuse_entry(lib, 1, path))
+                marker.write_text(json.dumps({'version': 2, 'manifest': manifest, 'stamp': [100]}))
+                self.assertEqual(slotreuse.reuse_entry(lib, 1, path), '20261128-000000')
                 self.assertEqual((lib / 'Saves' / owner / title / image.name).read_bytes(), b'abc')
