@@ -52,14 +52,12 @@ CASH_MAX = 20000
 BIG_BOXES = ((0xa61b8949, joaat('slotid_currency_cash_400000'), 400000),
              (0x6ab81283, joaat('slotid_currency_cash_500000'), 500000),
              (0x88e64edf, joaat('slotid_currency_cash_1000000'), 1000000))
-# Checking's own boxes in the game's fill order (box item, money slot, capacity). The slot names are unknown, the ids
-# come from game-written saves. 15,000 is exact (the box sits full at 15,000). 85,000 is the capacity known so far
-# (a PS5 kept it). The third box's real capacity is unknown: 123,844 is the most natural play is known to have put in
-# it, so a box that already holds more counts as that much. The fourth own box, 0xdb44180c, has never held money in a
-# save, so its money slot and capacity are unknown; like any other box not listed here, its money is kept as it is.
+# Each story tier has a distinct box and money slot. Capacities are per box, not cumulative.
+# Later saves have a 500,000 or 2,000,000 checking limit with three or four native boxes.
 CHECKING_BOXES = ((0x26457c8e, 0x006854cf, 15000),
                   (0x33894998, 0x81cc2559, 85000),
-                  (0x00fc0216, 0x9e5f7b71, 123844))
+                  (0x00fc0216, 0x9e5f7b71, 400000),
+                  (0xdb44180c, 0x33aff5cf, 1500000))
 # Checking's 85,000 box takes any number of stacks: every money row under it holds up to 85,000 and the game counts them
 # all, in the balance and in the limit. GarlicSaves' GTA VI editor fills a bank this way (reported tested in game), but
 # no game-written save seen so far has a second row under the box, and Save Garage's stacks were never tested on a PS5:
@@ -379,6 +377,12 @@ def _set_account(txt, nth, kind, target):
         raise SaveError('out_of_range')
     v = _inventory(txt, nth)
     zero = {r: (v['qty'][r], 0) for x in boxes if x['foreign'] for r in x['rows'] if v['qty'][r]}
+    if kind == 'bank':
+        # Imported saves can have extra rows under other native boxes too. Their balances
+        # must not survive on top of the new total. The optional 85k stacks are handled below.
+        for box in boxes:
+            if box['cap'] is not None and box['box'] != STACK_BOX:
+                zero.update({r: (v['qty'][r], 0) for r in box['rows'][1:] if v['qty'][r]})
     if zero:
         txt = _set_many(txt, _qty_span(txt, nth), zero)
     own = _checking_caps(boxes) if kind == 'bank' else None
