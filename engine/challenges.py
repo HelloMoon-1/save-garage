@@ -59,20 +59,37 @@ CHEATS (read_cheats, apply_cheats: the Completion tab's cheat list)
       reached 5 in any save, so which of the two is which can't be told: they are completed together (CHEAT_PAIRS).
   The other 23 trackers held no progress in any save (the sports pair among them: no sports challenge was ever done),
   so which is which can't be told either. Together they are the 23 cheats left (CHEATS_UNMATCHED), completed only all
-  at once. Cheat names are the game's own where its text has one that plainly matches; the others go by what they do.
+  at once. Cheat names are the game's own; vehicle spawns go by the vehicle.
   Completing a tracker writes what the game writes when a condition is met: isComplete true and the empty parameter,
   nothing else. No counter or 100% line counts these trackers (challengescompleted equals the menu challenges done in
-  every save), so the checklist is unchanged. Whether the cheat then shows in the game's Progress menu, or also needs
-  its unlock-catalog byte, isn't known. The profile-wide awards, the goals and the unlock catalogs are unchanged by the tracker-only edit.
+  every save), so the checklist is unchanged. Tested on a PS5, a completed tracker alone doesn't unlock its cheat.
   Using a cheat in the game turns off trophies and saving for that session (the game's own warning).
+
+  UNLOCKING (cheatdata.py: EizoVoid's GTA-VI-61-CheatCodes-Unlocker, GPL-3.0, tested by its author on a PS5). The game also keeps
+  each cheat's unlock state in the save's unlock lists: the CodeSaveBlocks sections holding an UnlockItemHashArray
+  (int_array of ids) and an UnlockItemPackedDataArray (char_array, one state per id), 6df5d2cf and 7f587594 (038b7dfc
+  and 84ca8078 are empty). It sets bit 2 of the state (0 -> 2) in the same step as it completes the tracker: in every
+  save checked bit 2 is set exactly for the cheats whose tracker is complete (up to 4 a save; the earlier finding that
+  only 6df5d2cf flips missed 7f587594, which holds 25 of the 61). A marker in the same lists, ca39875f, is 0 before the
+  story ends and 15 after; bit 2 of it lets the cheats be used before the ending, and as it is shared it can also show
+  menus kept for after the story. The mapping gives all 61 cheats their unlock id, tracker and buttons, and agrees with
+  every match above: the pairs and the 23 unmatched are now told apart (CHEAT_TEXT), and the names are the game's (its
+  help texts give each effect with the same buttons). Super Jump (0c7d4ae2) isn't in it, so it can't be unlocked here.
+  apply_cheats({'cheats': 'all' | [unlock or tracker ids], 'story_flag': bool}): each chosen cheat gets state |= 2 and
+  its tracker completed as above; the marker gets |= 2 only with story_flag. The states are spliced into the lists'
+  text (a state whose width changes, 9 -> 11, is handled the same way). Checked after: every changed section parses to
+  the original with exactly those values changed, and every other section is byte for byte the same; applying it again
+  changes nothing. The older {'trackers': ...} completes trackers only, as before.
   REFUSED: cheats_layout (the set isn't the 62 known trackers, or a record has keys other than the game writes, or a
-  parameter that isn't an object), not_editable (a record of another set), unknown_challenge, bad_request,
-  verify_failed. RISK: experimental, not tested on a PS5.
+  parameter that isn't an object; or the unlock lists aren't two typed arrays of the same length at the top of a
+  CodeSaveBlocks section, or one of the 61 ids or the marker isn't in them exactly once), not_editable (a record of
+  another set, or Super Jump's tracker in 'cheats'), unknown_challenge, bad_request, verify_failed.
+  RISK: experimental; the unlock is the one EizoVoid tested on a PS5, not tested on ours yet.
 """
-import copy
 import json
 import re
 
+import cheatdata
 import featurelib as fl
 
 FEATURE = 'challenges'
@@ -121,7 +138,7 @@ REWARDS = {   # game text: 'Spawns a <vehicle>. To unlock: Complete 5 / all <cat
 CHEAT_SET = 0xd6d53427
 CHEAT_RECORDS = 62
 CHEAT_RECORD_KEYS = {'$type', K_ID, K_DONE, K_PARAM}
-# tracker -> (the game's name for the cheat, or None where it isn't known; what it does; how to unlock it), in the
+# tracker -> (the game's name for the cheat, or None for a vehicle spawn; what it does; how to unlock it), in the
 # game's words (metric where it gives both). In the order the Completion tab lists them.
 CHEATS = {
     0xa976680f: (None, 'Spawns a Hauners P-996 LAZER.', 'Complete all challenges.'),
@@ -131,11 +148,11 @@ CHEATS = {
     0x1c461386: ('Unlimited Focus', 'Focus never runs out.', 'Get 100 headshot kills on enemies.'),
     0x33ac72c7: ('Body Armor', 'Adds body armor to your loadout.', 'Complete 100 workouts.'),
     0x731194da: ('Drunk', 'Instantly makes you and your partner drunk.', 'Spend $2,500 on alcohol.'),
-    0x93c167e8: ('Fast Cash', 'Instantly gives you $250,000.', 'Make $250,000 from fenced goods.'),
+    0x93c167e8: ('$250,000', 'Instantly gives you $250,000.', 'Make $250,000 from fenced goods.'),
     0xb47e7a74: ('Incendiary Ammo', 'All ammo is incendiary.', 'Burn 100 enemies with fire damage.'),
     0x4d256389: ('Explosive Shotgun', 'Adds a Mason & Keen Shortstraw to your loadout that fires explosive shells.',
                  'Hit 100 enemies with explosive damage.'),
-    0x2185857e: (None, 'Adds a Hauners H-AT to your loadout.', 'Blow up 100 vehicles.'),
+    0x2185857e: ('Hauners H-AT', 'Adds a Hauners H-AT to your loadout.', 'Blow up 100 vehicles.'),
     0x7251a43b: ('Attack Force', 'Bullets and melee attacks launch targets on impact.', 'Kill or knock out 100 enemies with melee attacks.'),
     0x9b29a915: ('Vehicle Force', 'Vehicle collisions launch targets.', 'Kill 25 enemies with a vehicle.'),
     0x357874b7: ('Exploding Balls', 'Sports balls explode on impact.', 'Hit 20 enemies with explosive damage.'),
@@ -143,16 +160,17 @@ CHEATS = {
     0xeb403ceb: ('Raise Heat Level', 'Raises your level of heat across the map.', 'Lose a 3-star wanted level 25 times.'),
     0x6ea8045f: ('Raise Wanted Level', 'Raises your wanted level across the map.', 'Lose a 3-star wanted level 50 times.'),
     0x95f34935: ('Golden Hour', 'Applies a golden filter with a widescreen aspect ratio.', 'Spend 4 hours holding hands.'),
-    0x38d30eda: (None, 'Applies a vivid filter with a narrow aspect ratio.', 'Spend 8 hours with your partner.'),
+    0x38d30eda: ('Dollhouse', 'Applies a vivid filter with a narrow aspect ratio.', 'Spend 8 hours with your partner.'),
     0xb0f97f25: ('Pinhole', 'Applies a pinhole camera filter.', 'Clear 25 gang operations with your partner.'),
     0x6683ea3b: ('Videotape', 'Applies a videotape-style filter.', 'Complete 50 activities with your partner.'),
-    0x4664be1b: (None, 'Applies a color CRT TV filter.', 'Rob 50 stores with your partner.'),
+    0x4664be1b: ('Faded Glory', 'Applies a color CRT TV filter.', 'Rob 50 stores with your partner.'),
     0x303291b7: ('Fisheye', 'Applies a fisheye filter.', 'Catch 100 fish.'),
-    0x5ae6671e: (None, 'Applies a motion blur and accelerates cloud movements.', 'Complete 50 meditations.'),
-    0x0bfc4957: (None, 'Turns the world red and orange with a heat haze.', 'Steal 100 cop vehicles.'),
-    0x5428c585: (None, 'Flips the world upside down and turns it black.', 'Make $500,000 selling vehicles.'),
+    0x5ae6671e: ('Fast Forward', 'Applies a motion blur and accelerates cloud movements.', 'Complete 50 meditations.'),
+    0x0bfc4957: ('Hellscape', 'Turns the world red and orange with a heat haze.', 'Steal 100 cop vehicles.'),
+    0x5428c585: ('Dark Mirror', 'Flips the world upside down and turns it black.', 'Make $500,000 selling vehicles.'),
 }
-# A menu category's two trackers (5 challenges, all 10) and their cheats; which tracker is which isn't known.
+# A menu category's two trackers (5 challenges, all 10) and their cheats; the save can't tell which tracker is which
+# (cheatdata.py does).
 CHEAT_PAIRS = {
     'combat': ((0xd40c07aa, 0xc2737d73), (('Spawns a Speeder 700 GT.', 'Complete 5 combat challenges.'),
                                           ('Spawns a Bravado Banshee.', 'Complete all combat challenges.'))),
@@ -169,7 +187,8 @@ CHEAT_PAIRS = {
     'vehicle': ((0x81b4c218, 0x71d02e27), (('Spawns a Lapwing Mallard.', 'Complete 5 vehicle challenges.'),
                                            ('Spawns a Progen Emerus.', 'Complete all vehicle challenges.'))),
 }
-# The 23 trackers that held no progress in any save, and the 23 cheats they are between them.
+# The 23 trackers that held no progress in any save, and the 23 cheats they are between them (cheatdata.py tells
+# which is which).
 CHEATS_UNMATCHED_IDS = (
     0x45114a22, 0xab40ebc9, 0x69ea7515, 0xe7fb8d9d, 0x03ace5ed, 0xce2b3393, 0xcc6427bc, 0x869e9aa8, 0x5d5dc42e, 0xccda9645,
     0x3ad12871, 0xe29bc6d2, 0x9a79a2b4, 0x676be3fa, 0xd7c77713, 0x6ae016a0, 0xc77c2c46, 0x9f3bdbaa, 0x8194a05c, 0x7f9c9c6c,
@@ -192,13 +211,13 @@ CHEATS_UNMATCHED = (
     ('Move Time Forward', 'Moves the time of day forward.', 'Find 10 collectible watches.'),
     ('Pause Time of Day', 'Pauses the current time of day.', 'Find 20 collectible watches.'),
     ('Cycle Weather', 'Adjusts the weather conditions.', 'Reveal the entire map.'),
-    (None, 'Applies a pixelated filter.', 'Make $250,000 selling collectibles.'),
-    (None, 'Applies neon highlights to the world.', 'Discover all 16 Girlypop Vehicles.'),
-    (None, 'Applies a black & white CRT TV filter.', 'Discover the Ridgway.'),
-    (None, 'Applies a blurred, distorted filter.', 'Survive 6 minutes with a 6-star wanted level.'),
-    (None, 'Turns the world purple and yellow with sparkling highlights.', 'Find all 24 collectible cards for the Vice City Flamingos.'),
-    (None, 'Turns the world white with sparkling highlights.', 'Scan all space debris with WAiNK.'),
-    (None, 'Fills the world with murky smoke.', "Discover Martha's Vamos in the Progress menu."),
+    ('Pixel Art', 'Applies a pixelated filter.', 'Make $250,000 selling collectibles.'),
+    ('Neon Jungle', 'Applies neon highlights to the world.', 'Discover all 16 Girlypop Vehicles.'),
+    ('Yesteryear', 'Applies a black & white CRT TV filter.', 'Discover the Ridgway.'),
+    ('Migraine', 'Applies a blurred, distorted filter.', 'Survive 6 minutes with a 6-star wanted level.'),
+    ('Bubblegum', 'Turns the world purple and yellow with sparkling highlights.', 'Find all 24 collectible cards for the Vice City Flamingos.'),
+    ('Powdered Sugar', 'Turns the world white with sparkling highlights.', 'Scan all space debris with WAiNK.'),
+    ('Cataclysm', 'Fills the world with murky smoke.', "Discover Martha's Vamos in the Progress menu."),
 )
 CHEAT_IDS = frozenset(CHEATS) | {i for ids, _ in CHEAT_PAIRS.values() for i in ids} | frozenset(CHEATS_UNMATCHED_IDS)
 
@@ -365,6 +384,32 @@ def apply(b, choice):
 
 # ---------------------------------------------------------------- cheats
 _HEX8 = re.compile(r'(?:0x)?([0-9a-fA-F]{8})')
+# The unlock lists (UNLOCKING in the docstring, cheatdata.py): ids and their states, one each per entry.
+K_UNLOCK_IDS, K_UNLOCK_STATES = fl.key('UnlockItemHashArray'), fl.key('UnlockItemPackedDataArray')  # c17a88eb, d681b464
+_UNLOCK_KEYS = tuple(b'"%s"' % k.encode() for k in (K_UNLOCK_IDS, K_UNLOCK_STATES))
+_INT, _BYTE = re.compile(rb'-?[0-9]+'), re.compile(rb'[0-9]{1,3}')
+MARKER, UNLOCKED = cheatdata.STORY_MARKER, cheatdata.UNLOCKED
+BY_UNLOCK = {c[1]: c for c in cheatdata.CHEATS}           # unlock id -> (name, unlock id, tracker id, buttons)
+BY_TRACKER = {c[2]: c for c in cheatdata.CHEATS}
+
+
+def _cheat_texts():
+    """{tracker id: (what it does, how to unlock it)} for the 61 cheats, from the tables above: CHEATS by its tracker,
+    else the text of the cheat's pair or of the unmatched that has the cheat's name or spawns its vehicle."""
+    out = {}
+    for name, _, tr, _ in cheatdata.CHEATS:
+        spawns = ('Spawns a %s.' % name, 'Spawns an %s.' % name)
+        if tr in CHEATS:
+            found = [CHEATS[tr][1:]]
+        else:
+            found = [(e, u) for ids, texts in CHEAT_PAIRS.values() if tr in ids for e, u in texts if e in spawns]
+            found += [(e, u) for n, e, u in CHEATS_UNMATCHED if tr in CHEATS_UNMATCHED_IDS and (n == name or e in spawns)]
+        if len(found) == 1:
+            out[tr] = found[0]
+    return out
+
+
+CHEAT_TEXT = _cheat_texts()
 
 
 def _cheat_records(t):
@@ -382,6 +427,50 @@ def _cheat_records(t):
     return {r['id']: r for r in recs}
 
 
+def _typed(t, i, content):
+    """(span of the inside of "$data", or None when the array is empty; [tokens]) of the typed array object at t[i],
+    which must be a "$content" of this kind with nothing but its "$data"."""
+    mem = {k: (a, z) for k, a, z in fl.members(t, i)}
+    if not set(mem) <= {'$content', '$data'} or t[slice(*mem['$content'])] != b'"%s"' % content.encode():
+        raise fl.FeatureError('cheats_layout')
+    return fl.typed_values(t, i)
+
+
+def _unlock_lists(s):
+    """Where the 61 cheats and the story marker sit in the unlock lists, after checking the lists:
+    ({id: (section index, position, state)}, {section index: (span of the states' "$data" inside, [state tokens])}).
+    Every section naming either key must hold both, once each, at the top of its CodeSaveBlocks payload; the two must
+    be an int_array and a char_array of the same length; and each of the 61 ids and the marker must be in them exactly
+    once, with a state from 0 to 255. Raises FeatureError('cheats_layout')."""
+    want = set(BY_UNLOCK) | {MARKER}
+    found, lists = {}, {}
+    try:
+        for n, (e, t) in enumerate(zip(s.ents, s.secs)):
+            if not any(k in t for k in _UNLOCK_KEYS):
+                continue
+            if any(t.count(k) != 1 for k in _UNLOCK_KEYS):
+                raise fl.FeatureError('cheats_layout')
+            mem = {k: a for k, a, _ in fl.members(t, fl.walk(t, fl.CODE, fl.key(e[0]))[0])}
+            _, ids = _typed(t, mem[K_UNLOCK_IDS], 'int_array')
+            span, states = _typed(t, mem[K_UNLOCK_STATES], 'char_array')
+            if len(ids) != len(states):
+                raise fl.FeatureError('cheats_layout')
+            for i, tok in enumerate(ids):
+                if not _INT.fullmatch(tok) or not -0x80000000 <= int(tok) <= fl.M32:
+                    raise fl.FeatureError('cheats_layout')
+                u = int(tok) & fl.M32                   # the ids as unsigned 32-bit values
+                if u in want:
+                    if u in found or not _BYTE.fullmatch(states[i]) or int(states[i]) > 255:
+                        raise fl.FeatureError('cheats_layout')
+                    found[u] = (n, i, int(states[i]))
+            lists[n] = (span, states)
+    except (fl.FeatureError, KeyError, ValueError, IndexError):
+        raise fl.FeatureError('cheats_layout')
+    if set(found) != want:
+        raise fl.FeatureError('cheats_layout')
+    return found, lists
+
+
 def _cheat_entries():
     """[(key, kind, tracker ids, cheats)] in the order the Completion tab lists them: the category pairs, the trackers
     matched one by one, then the 23 that can only be completed together."""
@@ -393,10 +482,10 @@ def _cheat_entries():
 
 
 def _cheat_of(i):
-    """What a tracker unlocks, for the log: the cheat's name or effect, the category of a pair, or None."""
-    if i in CHEATS:
-        return CHEATS[i][0] or CHEATS[i][1]
-    return next((k for k, (ids, _) in CHEAT_PAIRS.items() if i in ids), None)
+    """What a tracker unlocks, for the log: the cheat's name (or what it does), or None."""
+    if i in BY_TRACKER:
+        return BY_TRACKER[i][0]
+    return (CHEATS[i][0] or CHEATS[i][1]) if i in CHEATS else None
 
 
 # One ordinary in-game action can cross these thresholds. Only offer a
@@ -499,36 +588,159 @@ def probe_catalog(b, wanted):
 
 
 def read_cheats(b):
-    save = fl.Save(b)
-    t = save.text(SEC)
+    s = fl.Save(b)
+    t = s.text(SEC)
     try:
         recs, problem = _cheat_records(t), None
+        found, _ = _unlock_lists(s)
     except fl.FeatureError as e:
-        recs, problem = {}, str(e)
-    entries = []
+        recs, found, problem = {}, {}, str(e)
+    entries, cheats = [], []
     if not problem:
-        stats = fl.Stats(save.text(fl.STATS))
-        for key, kind, ids, cheats in _cheat_entries():
+        stats = fl.Stats(s.text(fl.STATS))
+        for key, kind, ids, cs in _cheat_entries():
             goal = near_goal(t, recs[ids[0]], stats) if kind == 'single' else None
-            entries.append({'goal': {'score': goal[1], 'limit': goal[2]} if goal else None,
-                            'key': key, 'kind': kind, 'ids': [fl.hexid(i) for i in ids], 'of': len(ids),
-                            'done': sum(1 for i in ids if recs[i]['done']), 'cheats': cheats})
+            entries.append({'goal': {'score': goal[1], 'limit': goal[2]} if goal else None, 'key': key, 'kind': kind, 'ids': [fl.hexid(i) for i in ids], 'of': len(ids),
+                            'done': sum(1 for i in ids if recs[i]['done']), 'cheats': cs})
+        for name, u, tr, buttons in cheatdata.CHEATS:
+            state = found[u][2]
+            effect, how = CHEAT_TEXT.get(tr, (None, None))
+            cheats.append({'name': name, 'id': fl.hexid(u), 'tracker': fl.hexid(tr), 'buttons': list(buttons),
+                           'effect': effect, 'condition': how, 'state': state, 'unlocked': bool(state & UNLOCKED),
+                           'trackerDone': recs[tr]['done']})
+    marker = found.get(MARKER)
     return {'feature': 'cheats', 'set': fl.hexid(CHEAT_SET), 'records': len(recs), 'of': CHEAT_RECORDS,
             'done': sum(1 for r in recs.values() if r['done']), 'entries': entries, 'problem': problem,
-            'candidates': [fl.hexid(k) for _, k, _, value in candidate_rows(save) if value == 0] if not problem else [],
-            'matched': len(CHEATS) + 2 * len(CHEAT_PAIRS), 'risk': 'experimental'}
+            'matched': len(CHEATS) + 2 * len(CHEAT_PAIRS), 'risk': 'experimental',
+            'candidates': [fl.hexid(k) for _, k, _, value in candidate_rows(s) if value == 0] if not problem else [],
+            'cheats': cheats, 'unlocked': sum(1 for c in cheats if c['unlocked']),
+            'storyFlag': None if marker is None else {'id': fl.hexid(MARKER), 'state': marker[2], 'set': bool(marker[2] & UNLOCKED)}}
+
+
+def _complete_trackers(t, targets):
+    """(the challenges section's text with these tracker records completed the way the game completes one, the
+    parsed section it must then be)."""
+    edits = []
+    for r in targets:
+        edits += [(r['done_span'][0], r['done_span'][1], b'true'), (r['param'][0], r['param'][1], EMPTY_PARAM)]
+    new = t
+    for a, z, rep in sorted(edits, key=lambda x: -x[0]):          # from the end, so the earlier spans stay valid
+        new = new[:a] + rep + new[z:]
+    expect, done = json.loads(t), {r['id'] for r in targets}
+    for st in expect[fl.CODE][fl.key(SEC)][K_SETS]:
+        if int(st[K_SETID]['$data'], 16) == CHEAT_SET:
+            for rec in st[K_LIST]:
+                if int(rec[K_ID]['$data'], 16) in done:
+                    rec[K_DONE] = True
+                    rec[K_PARAM] = json.loads(EMPTY_PARAM)
+    return new, expect
+
+
+def _verify(b, out, expect):
+    """The rebuilt save must be the same container with every section byte for byte as it was, except the sections in
+    expect ({section index: parsed section}), which must parse to exactly that."""
+    o, n = fl.Save(b), fl.Save(out)
+    table = 16 + 20 * len(o.ents)
+    if len(o.ents) != len(n.ents) or any(x[:3] != y[:3] for x, y in zip(o.ents, n.ents)) or o.gaps != n.gaps \
+            or o.tail != n.tail or o.head[:16] != n.head[:16] or o.head[table:] != n.head[table:]:
+        raise fl.FeatureError('verify_failed')
+    for i, (x, y) in enumerate(zip(o.secs, n.secs)):
+        if (json.loads(y) != expect[i]) if i in expect else x != y:
+            raise fl.FeatureError('verify_failed')
+
+
+def _chosen_cheats(want, t):
+    """The cheatdata rows a 'cheats' choice names ('all', or a list of unlock or tracker ids), in cheatdata's order."""
+    if want == 'all':
+        return list(cheatdata.CHEATS)
+    if not isinstance(want, list) or not all(isinstance(x, str) for x in want):
+        raise fl.FeatureError('bad_request')
+    pick, others = set(), None
+    for x in want:
+        m = _HEX8.fullmatch(x)
+        if not m:
+            raise fl.FeatureError('bad_request')
+        i = int(m.group(1), 16)
+        c = BY_UNLOCK.get(i) or BY_TRACKER.get(i)
+        if c is None:                   # Super Jump's tracker, a menu challenge, an award: not one of the 61
+            others = others or {r['id'] for r in _records(t)}
+            raise fl.FeatureError('not_editable' if i in others else 'unknown_challenge')
+        pick.add(c[1])
+    return [c for c in cheatdata.CHEATS if c[1] in pick]
 
 
 def apply_cheats(b, choice):
-    """choice: {'trackers': [hex ids] | 'all'} -> (new bytes, log). Each chosen tracker that isn't complete gets
-    isComplete true and the empty parameter; nothing else changes. Applying the result again changes nothing."""
+    """choice: {'cheats': 'all' | [unlock or tracker ids], 'story_flag': bool} -> (new bytes, log). Each chosen cheat
+    gets bit 2 of its unlock state and its tracker completed (isComplete true, the empty parameter); with story_flag
+    true the story marker gets bit 2 too. Nothing else changes, and applying the result again changes nothing.
+    The older {'trackers': 'all' | [tracker ids]} completes the chosen trackers only, as before."""
     if isinstance(choice, dict) and set(choice) == {'prepare'}:
         return prepare_cheat(b, choice['prepare'])
     if isinstance(choice, dict) and set(choice) == {'candidate'}:
         return probe_catalog(b, choice['candidate'])
-    if not isinstance(choice, dict) or set(choice) != {'trackers'}:
+    if not isinstance(choice, dict):
         raise fl.FeatureError('bad_request')
-    want = choice['trackers']
+    if set(choice) == {'trackers'}:
+        return _apply_trackers(b, choice['trackers'])
+    flag = choice.get('story_flag', False)
+    if 'cheats' not in choice or not set(choice) <= {'cheats', 'story_flag'} or not isinstance(flag, bool):
+        raise fl.FeatureError('bad_request')
+    s = fl.Save(b)
+    t = s.text(SEC)
+    recs = _cheat_records(t)
+    found, lists = _unlock_lists(s)
+    if s.index(SEC) in lists:
+        raise fl.FeatureError('cheats_layout')
+    chosen = _chosen_cheats(choice['cheats'], t)
+    states = {u: (found[u][2], found[u][2] | UNLOCKED) for _, u, _, _ in chosen if not found[u][2] & UNLOCKED}
+    if flag and not found[MARKER][2] & UNLOCKED:
+        states[MARKER] = (found[MARKER][2], found[MARKER][2] | UNLOCKED)
+    trackers = sorted((recs[tr] for _, _, tr, _ in chosen if not recs[tr]['done']), key=lambda r: r['rec'][0])
+    if not states and not trackers:
+        return b, []
+    expect = {}                                     # section index -> the parsed section it must become
+    if trackers:
+        i = s.index(SEC)
+        s.secs[i], expect[i] = _complete_trackers(t, trackers)
+    per = {}
+    for u, (old, new) in states.items():
+        n, pos, _ = found[u]
+        per.setdefault(n, []).append((pos, old, new))
+    for n, edits in per.items():                    # each list's states re-joined, so a token may change width
+        txt = s.secs[n]
+        span, toks = lists[n]
+        toks = list(toks)
+        doc = json.loads(txt)
+        data = doc[fl.CODE][fl.key(s.ents[n][0])][K_UNLOCK_STATES]['$data']
+        for pos, old, new in edits:
+            if toks[pos] != b'%d' % old or data[pos] != old:
+                raise fl.FeatureError('verify_failed')
+            toks[pos], data[pos] = b'%d' % new, new
+        s.secs[n] = txt[:span[0]] + b','.join(toks) + txt[span[1]:]
+        expect[n] = doc
+    out = s.build()
+    _verify(b, out, expect)
+    s2 = fl.Save(out)                               # read back: the chosen cheats unlocked and complete, the marker as asked
+    recs2, (found2, _) = _cheat_records(s2.text(SEC)), _unlock_lists(s2)
+    if any(not found2[u][2] & UNLOCKED or not recs2[tr]['done'] for _, u, tr, _ in chosen) \
+            or bool(found2[MARKER][2] & UNLOCKED) != bool(flag or found[MARKER][2] & UNLOCKED):
+        raise fl.FeatureError('verify_failed')
+    log, completed = [], {r['id'] for r in trackers}
+    for name, u, tr, _ in chosen:
+        st = states.get(u)
+        if st or tr in completed:
+            log.append({'what': 'cheat', 'id': fl.hexid(u), 'tracker': fl.hexid(tr), 'cheat': name,
+                        'label': ('Cheat unlocked: ' if st else 'Cheat tracker completed: ') + name,
+                        'state': list(st) if st else None, 'trackerCompleted': tr in completed})
+    if MARKER in states:
+        log.append({'what': 'story_flag', 'id': fl.hexid(MARKER), 'label': 'Cheats usable before the story ends',
+                    'state': list(states[MARKER])})
+    return out, log
+
+
+def _apply_trackers(b, want):
+    """The older choice {'trackers': 'all' | [tracker ids]}: each chosen tracker that isn't complete gets isComplete
+    true and the empty parameter; the unlock lists aren't touched."""
     s = fl.Save(b)
     t = s.text(SEC)
     recs = _cheat_records(t)
@@ -550,23 +762,11 @@ def apply_cheats(b, choice):
     targets = sorted((recs[i] for i in ids if not recs[i]['done']), key=lambda r: r['rec'][0])
     if not targets:
         return b, []
-    edits = []
-    for r in targets:
-        edits += [(r['done_span'][0], r['done_span'][1], b'true'), (r['param'][0], r['param'][1], EMPTY_PARAM)]
-    old = t
-    for a, z, new in sorted(edits, key=lambda x: -x[0]):          # from the end, so the earlier spans stay valid
-        t = t[:a] + new + t[z:]
+    new, expect = _complete_trackers(t, targets)
     # read back: the chosen trackers complete with the empty parameter, everything else exactly as it was
-    expect = copy.deepcopy(fl.payload(old, SEC))
     done = {r['id'] for r in targets}
-    for st in expect[K_SETS]:
-        if int(st[K_SETID]['$data'], 16) == CHEAT_SET:
-            for rec in st[K_LIST]:
-                if int(rec[K_ID]['$data'], 16) in done:
-                    rec[K_DONE] = True
-                    rec[K_PARAM] = json.loads(EMPTY_PARAM)
-    if fl.payload(t, SEC) != expect or {i for i, r in _cheat_records(t).items() if r['done']} != {i for i, r in recs.items() if r['done']} | done:
+    if json.loads(new) != expect or {i for i, r in _cheat_records(new).items() if r['done']} != {i for i, r in recs.items() if r['done']} | done:
         raise fl.FeatureError('verify_failed')
-    s.set_text(SEC, t)
+    s.set_text(SEC, new)
     log = [{'what': 'cheat', 'id': fl.hexid(r['id']), 'label': 'Cheat tracker completed', 'cheat': _cheat_of(r['id'])} for r in targets]
     return s.build(), log

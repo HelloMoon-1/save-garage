@@ -1,9 +1,8 @@
-"""Generate Save Garage's original artwork as SVG: a Leonida coastline at dusk (sky, sun, skyline, causeway, palms).
+"""Generate the README banner's scene as SVG: a Leonida coastline at dusk (sky, sun, skyline, causeway, palms).
 
-Everything is drawn from code here; no game assets are used. Outputs:
-  ui/art/leonida.svg     wide header scene for the app
-  assets/scene.svg       the same scene for the README banner
-  assets/icon.svg        square app icon
+Everything is drawn from code here; no game assets are used. Output: assets/scene.svg (used by assets/banner.html).
+The app's own art (ui/art) and its icon (assets/icon.svg and the PNG, ICO and ICNS made from it) come from the design
+system now, so this script no longer writes them; scene(), icon() and palm() are kept for the banner.
 Run: python3 tools/make_art.py
 """
 import math, random
@@ -169,9 +168,6 @@ def icon(size=512):
 
 
 if __name__ == '__main__':
-    (ROOT / 'ui' / 'art').mkdir(parents=True, exist_ok=True)
     (ROOT / 'assets').mkdir(parents=True, exist_ok=True)
-    (ROOT / 'ui' / 'art' / 'leonida.svg').write_text(scene(fade='#15111d'), 'utf-8')
     (ROOT / 'assets' / 'scene.svg').write_text(scene(width=1280, height=420, seed=11), 'utf-8')
-    (ROOT / 'assets' / 'icon.svg').write_text(icon(), 'utf-8')
-    print('wrote ui/art/leonida.svg, assets/scene.svg, assets/icon.svg')
+    print('wrote assets/scene.svg')

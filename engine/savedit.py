@@ -326,7 +326,8 @@ def _apply_ammo(txt, changes):
 def apply(b, edits, *, task_reference=None):
     """edits: {'money': [...], 'ammo': [...], 'stats': [...], 'guns': {...}, 'completion': {...}, 'world': {...}} applied to
     the original file -> (bytes, log). 'guns' is guns.py's choice ({'lucia': [...], 'jason': [...]}); 'completion' holds
-    one choice per Completion part, 'cheats' (challenges.apply_cheats) among them; 'world' holds world.py's time, health
+    one choice per Completion part, 'cheats' (challenges.apply_cheats: {'cheats': 'all' | [ids], 'story_flag': bool}, or
+    the older {'trackers': ...}) among them; 'world' holds world.py's time, health
     and armour, player.py's 'lucia', 'jason' and 'relationship', levels.py's 'levels', growth.py's 'growth' and fog.py's
     'fog'."""
     b, log = _apply_core(b, edits)

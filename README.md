@@ -10,6 +10,8 @@ If this editor helped you, please [star NotHGM’s original Save Garage project]
 
 <p align="center">
   <a href="../../releases/latest"><b>Download the latest release</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp; <a href="https://savegarage.dev"><b>savegarage.dev</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp; <a href="https://github.com/sponsors/NotHGM">Sponsor</a>
   &nbsp;&nbsp;|&nbsp;&nbsp; Windows, macOS and Linux &nbsp;&nbsp;|&nbsp;&nbsp; Free and open source (GPL-3.0)
 </p>
 
@@ -19,7 +21,11 @@ This editor lets you change your **GTA VI story-mode save on PS5**: money, ammo 
 nothing on the console. Your PS5 sends the save to your computer through its own Data Transfer feature, you edit it in
 your browser, and the PS5 takes it back the same way.
 
-<p align="center"><img src="assets/screens/editor-money.png" alt="The Money tab: the bank up to what its own money boxes hold, with larger amounts as an experimental option" width="88%"></p>
+**Website: [savegarage.dev](https://savegarage.dev)**, with the [step-by-step guide](https://savegarage.dev/guide),
+[answers to common questions](https://savegarage.dev/faq), [what's safe and how to check a
+download](https://savegarage.dev/safety) and the [changelog](https://savegarage.dev/changelog).
+
+<p align="center"><img src="assets/screens/editor-overview.png" alt="The Overview of a save: Lucia and Jason with their strength, cardio and focus levels as rings and the cash they carry, and the BuckMe bank card" width="88%"></p>
 
 ## What you can change
 
@@ -29,7 +35,7 @@ your browser, and the PS5 takes it back the same way.
 | **Ammo** | Every ammo type each character is carrying, named the way the game names it, with one click to refill to a full load (for example 300 assault rifle rounds), the most the game keeps; where the full load isn't known yet (grenades, sticky bombs, RPG and speargun ammo), up to 9,999. Also lists the weapons each character carries, and adds guns a character doesn't have yet: 15 for Lucia plus the grenade and sticky bomb, and 16 for Jason, each with the kit and default parts the game gives a gun you buy. | Ammo tested on PS5: the game keeps up to a full load and cuts larger amounts back to it. Adding guns tested on PS5: they show up in the loadout, as bought guns do |
 | **Stats** | 90 stats named the way the game's own stats screens name them: 100% completion, time played, health, stamina and focus overpowers and buffs, distance, money earned, wanted stars, kills, shots fired, vehicles stolen, fish caught and more. Each one has a sensible maximum: the game's own total where there is one (130 stunt jumps, 80 challenges, 8 vaults), otherwise a cap far above a long playthrough. Times stop at 596 hours per character, because the game's clock wraps past about 1,193 hours for both together. | Tested on PS5, except distances and the story and styles percentages; a PS5 showed 9,999 hours as 454 |
 | **Trophy counters** | Stunts, challenges, discoverables, collectibles, collectible cards and vaults robbed. | Tested on PS5 |
-| **Completion** | Marks every stunt done (jumps, base jumps, under-the-bridge flights and knife flights), discovers every animal and seen weapon in the compendium and every kind of shop and place on the map, completes challenges by category, adds all 8 gym memberships, completes the meditation spots, marks every robbery location and vault fully hit, records the fencing still missing, completes races, ranges, video games, pool, mini golf, drone trials and Bret's decks, scores all 100 basketball hoops, fills the vehicle compendium to 200 base models and marks every collectible card, luxury watch and identified magazine found (book swaps, magazine styles and cocaine flamingos as experimental options), each with the counters the 100% checklist reads, then works out the 100% figure the way the game does. Shows the game's whole 100% checklist, what each line can be set to, and the new 100% figure before you save. Also lists the game's cheats, with what each does, how the game says to unlock it and whether this save has it. | A save with every option loads and plays on PS5; gym memberships, map discoveries, meditation and fencing confirmed in game, the rest not checked yet; unlocking cheats didn't work on a PS5, so it's off |
+| **Completion** | Marks every stunt done (jumps, base jumps, under-the-bridge flights and knife flights), discovers every animal and seen weapon in the compendium and every kind of shop and place on the map, completes challenges by category, adds all 8 gym memberships, completes the meditation spots, marks every robbery location and vault fully hit, records the fencing still missing, completes races, ranges, video games, pool, mini golf, drone trials and Bret's decks, scores all 100 basketball hoops, fills the vehicle compendium to 200 base models and marks every collectible card, luxury watch and identified magazine found (book swaps, magazine styles and cocaine flamingos as experimental options), each with the counters the 100% checklist reads, then works out the 100% figure the way the game does. Shows the game's whole 100% checklist, what each line can be set to, and the new 100% figure before you save. Also unlocks all 61 of the game's story cheats, with an option to use them before the story ends, and lists each one with what it does, its button sequence and whether this save has it. | A save with every option loads and plays on PS5; gym memberships, map discoveries, meditation and fencing confirmed in game, the rest not checked yet; unlocking the cheats isn't tested on our PS5 yet (EizoVoid tested the same edit on a PS5) |
 | **World** | The time of day (the date stays the same), health up to overpowered, and full armour for both characters. Reveals the map: clears the fog of war from the regions known so far, about 722 of the map's 889. For Lucia and Jason: fills the special meter, raises the skills (to 60, the most the game itself wrote, to 99, or to a value you pick; never lowered), sets the criminal profile, sets the strength (1 to 5), cardio and focus (1 to 4) levels, sets the health, stamina, melee and focus bars (0 to 100), and puts on a vest a character owns but isn't wearing. Sets their relationship within the limits the story allows at that point. | Not tested yet; skills, criminal profile, levels, vest and relationship are experimental. The four bars were checked on a PS5 |
 | **All stats** | Every one of the 23,760 stats in the save, searchable, with the game's own wording for the stats it shows and recovered names for most of the rest. Where a real name is still unknown, a plain description of what the stat holds is shown instead, so 99% of the rows in a full-story save read as words. | Can break your save |
 | **Save data** | Every section of the save, with names for 64 of the 82 sections and 610 of the 843 keys. Values that are the ID of a known item, stat, place, mission, news article or social media post show its name or opening words. Any number or true/false value can be changed; text, the story flow, heists, vehicle records and the map's fog stay read-only, and the fields the World tab edits keep to its limits. | Can break your save |
@@ -39,7 +45,8 @@ your browser, and the PS5 takes it back the same way.
 Every edit in the app carries one of those labels, so you always know how safe it is. Edits are always applied to
 your original save, and the original is backed up on your computer before anything changes.
 
-<p align="center"><img src="assets/screens/editor-completion.png" alt="The Completion tab: the game's 100% checklist, from 67.51% to 89.81% after picking everything" width="49%">&nbsp;<img src="assets/screens/editor-guns.png" alt="The Ammo tab: picking guns Lucia doesn't have yet" width="49%"></p>
+<p align="center"><img src="assets/screens/editor-money.png" alt="The Money tab: the BuckMe card, cash for Lucia and Jason, and the bank up to what its own money boxes hold" width="49%">&nbsp;<img src="assets/screens/editor-guns.png" alt="The Ammo tab: picking guns Lucia doesn't have yet, with a picture of each" width="49%"></p>
+<p align="center"><img src="assets/screens/editor-completion.png" alt="The Completion tab: the game's 100% checklist, from 67.51% to 89.81% after picking everything" width="49%">&nbsp;<img src="assets/screens/editor-world.png" alt="The World tab: Lucia's special meter, skills, and her strength, cardio and focus levels as rings with Lower and Raise" width="49%"></p>
 
 ## Before you start
 
@@ -50,6 +57,9 @@ your original save, and the original is backed up on your computer before anythi
   [Signing in to GarlicSaves](#signing-in-to-garlicsaves)).
 
 ## How to use it
+
+The same steps with pictures, and a fix for every error message, are in the
+[guide on savegarage.dev](https://savegarage.dev/guide).
 
 1. **Download and start Save Garage** from [Releases](../../releases/latest). Your browser opens the editor at
    `http://127.0.0.1:7283`. Keep the small Save Garage window open while you use it.
@@ -81,7 +91,7 @@ your original save, and the original is backed up on your computer before anythi
    Data and Game/App Settings, then Saved Data (PS5), then Console Storage, then Delete. Then click Send save to
    PS5 and on the PS5 open Data Transfer, pick **Save Garage** and choose Start Transfer.
 
-<p align="center"><img src="assets/screens/send-back.png" alt="The Send back step: what is being sent and every save that goes back" width="88%"></p>
+<p align="center"><img src="assets/screens/connect.png" alt="Step 1, Connect: find your PS5 on the home network, and what you can change" width="49%">&nbsp;<img src="assets/screens/send-back.png" alt="Step 6, Send back: what is being sent and every save that goes back" width="49%"></p>
 
 Start small: change a couple of things, send the save back and check it loads before you change more. If a save
 won't load, delete it on the PS5, click **Put the originals back** and send again.
@@ -203,8 +213,10 @@ backups or GarlicSaves sign-in.
 
 ## Related
 
+- [savegarage.dev](https://savegarage.dev): the website, with the step-by-step guide, the FAQ, safety and how
+  to check a download, and the changelog.
 - [GTA 6 hash database](https://github.com/NotHGM/gta6-hash-database): every name Save Garage has decoded (stats, items,
-  vehicles, missions, save keys) with the evidence for each, plus 1.1 million GTA VI hashes from the community's name
+  vehicles, missions, save keys) with the evidence for each, plus 2.39 million GTA VI hashes from the community's name
   lists, as searchable text tables.
 
 ## Good to know
@@ -240,6 +252,13 @@ backups or GarlicSaves sign-in.
   added to it too, as the game does, which can raise STANDARD ISSUE WEAPONS and the 100% figure. Nothing a character
   has is changed, each gun takes a few inventory slots (300 are always left free), and an inventory that already
   breaks one of the game's rules is left alone. Tested on a PS5: the guns show up in the loadout, as guns you buy do.
+- **Cheats: 61 of the game's 62.** Since 1.36.0 the Completion tab unlocks GTA VI's story cheats the way the game
+  does when you meet a cheat's condition: it marks each one in the save's unlock list and completes its tracker
+  (EizoVoid's mapping, tested by its author on a PS5; not tested on ours yet). The 62nd, Super Jump, has no known
+  unlock entry yet. Using a cheat in the game turns off trophies and saving for that session.
+- **The map reveal is partial.** Save Garage knows 722 of the map's 889 regions: the 52 named regions and the 670
+  smaller areas found in game saves. The rest stay covered until you explore them. Regions are only ever added, and
+  none the save already has is changed.
 - **Cheat unlock experiments.** Prepare the final action for a supported tracker or earn the 25th qualifying range medal in game. A separate manual slot can test one catalog candidate for Unlimited Focus and Fast Cash. Check the Cheats menu after loading.
 - **Map reveal.** The World tab includes all 889 regions from compatible version-9 story saves.
 - **Skills, the criminal profile, the vest and the relationship are experimental.** No save the game wrote has more
@@ -262,6 +281,9 @@ backups or GarlicSaves sign-in.
 - **Online play isn't affected.** Save Garage edits story-mode saves only.
 
 ## Troubleshooting
+
+More answers, named after the exact messages the app shows, are in the
+[guide's troubleshooting](https://savegarage.dev/guide#troubleshooting) and the [FAQ](https://savegarage.dev/faq).
 
 | Problem | Fix |
 |---|---|
@@ -317,6 +339,17 @@ folder with the official embeddable Python, a Mac launcher, and a self-contained
 Each holds a `build.json` that tells the updater what kind of build it is. [`scripts/sign_release.py`](scripts/sign_release.py)
 signs `SHA256SUMS.txt` with the release key and checks the signature the way the app does.
 `scripts/build_windows.bat` and `scripts/build_macos.sh` make single-folder builds with PyInstaller on those systems.
+
+## Support, contributing and citing
+
+- **Sponsor:** Save Garage is free and stays free. If it saved you hours, you can support its development through
+  [GitHub Sponsors](https://github.com/sponsors/NotHGM).
+- **Problems and ideas:** open an [issue](../../issues/new/choose); the form asks for what helps. Never attach a save
+  file: it contains your PlayStation account ID. Security or privacy problems go privately to the address on
+  [savegarage.dev/safety](https://savegarage.dev/safety#report).
+- **Pull requests:** one topic each, story mode only; the template has the checklist.
+- **Citing:** if you use Save Garage or its findings about the save format in your own work, cite it from
+  [CITATION.cff](CITATION.cff) (GitHub's "Cite this repository" button gives APA and BibTeX).
 
 ## Credits and license
 

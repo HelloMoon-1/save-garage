@@ -9,8 +9,31 @@
   const nf = new Intl.NumberFormat('en-US');
   const nf2 = new Intl.NumberFormat('en-US', {maximumFractionDigits: 2});
   const main = $('#main'), routeEl = $('#route'), statusEl = $('#status'), pendingEl = $('#pending'), toastEl = $('#toast');
+  // an icon from the sprite in index.html (Lucide, plus the gun, ammo and road signs drawn for Save Garage); flip: mirrored right to left
+  const ic = (id, flip) => `<svg class="icon${flip ? ' icon--flip' : ''}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+  // the design system's motion switch: 0 under reduced motion (tokens.css)
+  const motionOK = () => getComputedStyle(document.documentElement).getPropertyValue('--sg-motion').trim() !== '0';
+  // a neon tube lighting up: the glow layer stutters once (sg-ignite), on a state change only
+  const ignite = el => { if (!el || !motionOK()) return; el.classList.remove('is-igniting'); void el.getBoundingClientRect(); el.classList.add('is-igniting');
+    el.addEventListener('animationend', () => el.classList.remove('is-igniting'), {once: true}); };
 
   const STEPS = [['connect', 'Connect'], ['signin', 'Sign in'], ['pair', 'Pair'], ['download', 'Download'], ['edit', 'Edit'], ['send', 'Send back']];
+  // the masthead's art goes from day to night through the steps: [file, crop, a daytime shot dimmed behind the night UI]
+  const MAST_ART = {connect: ['place-leonida-keys-1600.webp', '50% 60%', 1], signin: ['place-mount-kalaga-1600.webp', '50% 50%', 1],
+    pair: ['texture-sunset-palms-1600.webp', '50% 50%'], download: ['extra-vice-city-sign-1600.webp', '40% 70%'],
+    edit: ['texture-night-city-1600.webp', '50% 62%'], send: ['place-port-gellhorn-1600.webp', '30% 40%']};
+  // the Edit step's sections, as round buttons: [tab, name, icon]; Overview shows Lucia, Jason and the bank
+  const SECTIONS = [['overview', 'Overview', 'gauge'], ['known', 'Known save fields', 'data'], ['personal', 'Player attributes', 'stats'], ['money', 'Money', 'cash'], ['ammo', 'Ammo', 'ammo'], ['stats', 'Stats', 'stats'],
+    ['completion', 'Completion', 'checklist'], ['world', 'World', 'world'], ['all', 'All stats', 'search'], ['data', 'Save data', 'data'], ['trophies', 'Trophies', 'trophy']];
+  // weapon and vehicle pictures (art/pictures.js, from the art manifests; credited in the Image credits view and art/CREDITS.md)
+  const ART = window.SG_ART || {weapons: {}, vehicles: {}, credits: {weapons: [], vehicles: []}};
+  const WEAPON_BY_NAME = Object.fromEntries(Object.values(ART.weapons).map(w => [w[0].toLowerCase(), w]));
+  // a weapon's picture, by its weaponspec or else by the name the page shows; without one, the gun icon
+  const weaponPic = (spec, label) => {
+    const w = ART.weapons[spec] || WEAPON_BY_NAME[String(label || '').toLowerCase()];
+    return w ? `<img src="art/weapons/${esc(w[1])}" width="${w[2]}" height="${w[3]}" alt="" loading="lazy" decoding="async">`
+      : /^weaponspec_(pistol|revolver|smg|shotgun|autorifle|tacrifle|sniper|heavy)_/.test(spec || '') || !spec ? ic('gun') : '';
+  };
   const OWNER = {0: 'Total', 1: 'Lucia', 2: 'Jason'};
   const MONEY_GROUP = '$0x97232209';
   const PS5_TRANSFER = 'Settings, then System, then System Software, then Data Transfer';
@@ -90,7 +113,7 @@
     save_inventory_damaged: 'This character’s inventory already breaks a rule the game keeps, such as an item listed twice, so guns are left alone to keep it safe.',
     save_item_limit: 'There isn’t room in the inventory for these guns, because Save Garage always leaves 300 slots free.',
     save_not_offered: 'That gun can’t be added to this character. Reload the page and try again.',
-    save_cheats_layout: 'This save’s cheat trackers don’t look the way Save Garage expects, so they are left alone.',
+    save_cheats_layout: 'This save’s cheat lists don’t look the way Save Garage expects, so they are left alone.',
     save_read_only: 'That part of the save is read-only.',
     save_not_editable: 'Only numbers and true/false values can be changed.',
     save_bad_request: 'The edit didn’t match this save. Reload the page and try again.',
@@ -139,7 +162,7 @@
 
   const S = {
     state: null, failures: 0, offline: false, manualView: null, consoles: null, searching: false, mainKey: '',
-    slot: null, tab: 'money', known: {}, detail: {}, stats: {}, comp: {}, world: {}, sd: {}, stuntSel: {}, stuntKeys: {}, drafts: {}, sig: '', deleted: false, reviewOpen: false,
+    slot: null, tab: 'overview', known: {}, detail: {}, stats: {}, comp: {}, world: {}, sd: {}, stuntSel: {}, stuntKeys: {}, drafts: {}, sig: '', deleted: false, reviewOpen: false,
     preview: {}, compExp: {}, keep: {},
     find: {q: '', varies: true, named: false, game: false, limit: 150}, lastJob: '', localError: null,
     restarting: null, updAuto: null, signinFor: null, lastSignin: null, copyOpen: false, copyBusy: false, copyTo: {}};
@@ -181,9 +204,11 @@
     }
   }
 
-  function toast(msg) {
-    toastEl.textContent = msg;
-    toastEl.classList.add('show');
+  // kind: ok, info or error (an error message from ERR when not given)
+  function toast(msg, kind) {
+    const k = kind || (Object.values(ERR).includes(msg) ? 'error' : 'info');
+    toastEl.className = 'toast ' + k + ' show';
+    toastEl.innerHTML = `${ic({ok: 'check-circle', error: 'danger'}[k] || 'info')}<span>${esc(msg)}</span>`;
     clearTimeout(toast.t);
     toast.t = setTimeout(() => toastEl.classList.remove('show'), 4200);
   }
@@ -202,12 +227,14 @@
   // pairing, downloads, saving edits and sending go through GarlicSaves: without a sign-in the page asks for one first
   const mustSignIn = st => !!(!st?.localEdit && st?.garlic && !st.garlic.signedIn);
 
-  function viewFor(st) {
+  // the screen to show: the Image credits view when it was opened, else the step the flow is at
+  const viewFor = st => S.manualView === 'credits' ? 'credits' : flowView(st);
+  function flowView(st) {
     const job = st.job || {};
     if (st.localEdit) return 'edit';
     if (job.status === 'running') return {pair: 'pair', download: 'download', patch: 'edit', restore: 'send', upload: 'send'}[job.kind] || 'edit';
-    const ok = id => available(id, st);
-    if (S.manualView && ok(S.manualView)) return S.manualView;
+    const ok = id => available(id, st), mv = S.manualView === 'credits' ? S.beforeCredits : S.manualView;   // under Image credits: the step it was opened from
+    if (mv && ok(mv)) return mv;
     if (!st.console) return 'connect';
     if (mustSignIn(st)) return 'signin';
     if (!st.paired) return 'pair';
@@ -333,7 +360,7 @@
       u.status === 'available' ? `<a class="link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Download it</a>`
         : `<a class="link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Release notes</a>`,
       `<button class="link" type="button" data-act="update-check" ${['checking', 'downloading'].includes(u.status) || restarting ? 'disabled' : ''}>Check for updates</button>`,
-      `<label class="toggle"><input type="checkbox" data-act="update-auto" ${auto ? 'checked' : ''}> Update automatically</label>`].join('');
+      `<label class="toggle"><input type="checkbox" role="switch" data-act="update-auto" ${auto ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Update automatically</label>`].join('');
     const sEl = $('#update-status'), aEl = $('#update-actions');
     if (sEl.dataset.html !== status) { sEl.innerHTML = status; sEl.dataset.html = status; }
     if (aEl.dataset.html !== actions) { aEl.innerHTML = actions; aEl.dataset.html = actions; }
@@ -342,7 +369,7 @@
 
   function passed(big, small) {
     const el = $('#passed');
-    el.innerHTML = `<div class="band"><div class="big">${esc(big)}</div><div class="small">${esc(small)}</div></div>`;
+    el.innerHTML = `<div class="band"><div class="big">${esc(big)}</div><div class="line" aria-hidden="true"></div><div class="small">${esc(small)}</div></div>`;
     el.hidden = false;
     clearTimeout(passed.t);
     passed.t = setTimeout(() => { el.hidden = true; }, 2600);
@@ -363,17 +390,52 @@
     if (statusEl.dataset.html !== html) { statusEl.innerHTML = html; statusEl.dataset.html = html; }   // a live region: only real changes
   }
 
+  // the steps on the masthead's horizon; while Image credits is open, the step the flow is at stays current
   function renderRoute() {
     const st = S.state;
     if (!st) return;
-    const view = viewFor(st);
+    const view = flowView(st);
     const steps = stepsOf(st);
     const idx = steps.findIndex(x => x[0] === view);
-    routeEl.innerHTML = steps.map(([id, name], i) => {
+    const html = steps.map(([id, name], i) => {
       const done = id === 'signin' ? !!(st.garlic?.signedIn && !st.garlic.refused)
         : i < idx || (id === 'pair' && st.paired) || (id === 'connect' && st.console) || (id === 'download' && st.hasSession);
-      return `<button class="step ${id === view ? 'current' : done ? 'done' : ''}" data-act="go" data-view="${id}" ${available(id, st) && !running() ? '' : 'disabled'} aria-current="${id === view ? 'step' : 'false'}"><span class="n">${i + 1}</span>${name}</button>`;
+      return `<li><button class="step ${id === view ? 'current' : done ? 'done' : ''}" data-act="go" data-view="${id}" ${available(id, st) && !running() ? '' : 'disabled'} aria-current="${id === view ? 'step' : 'false'}"><span class="n">${i + 1}</span>${name}</button></li>`;
     }).join('');
+    const ol = routeEl.querySelector('ol');
+    if (ol.dataset.html !== html) {             // only real changes: a step button keeps its focus between polls
+      ol.innerHTML = html; ol.dataset.html = html; ol.style.setProperty('--count', steps.length);
+      for (const li of ol.children) sunWatch.observe(li);
+    }
+    placeSun();
+    mastArt(view);
+  }
+
+  // the sun sits on the horizon under the current step, and the horizon is lit up to it
+  function placeSun() {
+    const cur = routeEl.querySelector('.step.current'), r = routeEl.getBoundingClientRect();
+    if (!cur || !r.width) { routeEl.classList.remove('is-ready'); return; }
+    const c = cur.getBoundingClientRect(), rtl = document.documentElement.dir === 'rtl';
+    const x = rtl ? r.right - (c.left + c.width / 2) : c.left + c.width / 2 - r.left;
+    routeEl.style.setProperty('--sun', x.toFixed(1) + 'px');
+    routeEl.style.setProperty('--lit', (x / r.width).toFixed(4));
+    if (!routeEl.classList.contains('is-ready')) requestAnimationFrame(() => requestAnimationFrame(() => routeEl.classList.add('is-ready')));
+  }
+  const sunWatch = new ResizeObserver(() => placeSun());
+  sunWatch.observe(routeEl);
+
+  // the step's art in the masthead: the next shot fades in over the last one once it has loaded
+  function mastArt(step) {
+    const a = MAST_ART[step] || MAST_ART.edit, imgs = $$('.mast-img'), on = imgs.find(i => i.classList.contains('is-on'));
+    if (on && on.dataset.step === step) { for (const i of imgs) if (i !== on) i.dataset.step = ''; return; }   // a shot still loading is dropped
+    const next = imgs.find(i => i !== on) || imgs[0];
+    next.dataset.step = step;
+    next.classList.toggle('is-day', !!a[2]);
+    next.style.objectPosition = a[1];
+    const show = () => { if (next.dataset.step !== step) return; next.classList.add('is-on'); if (on && on !== next) on.classList.remove('is-on'); };
+    if (next.getAttribute('src') === 'art/' + a[0]) { show(); return; }
+    next.src = 'art/' + a[0];
+    (next.decode ? next.decode() : Promise.resolve()).then(show, show);
   }
 
   // ------------------------------------------------------------ main views
@@ -382,7 +444,7 @@
     const view = viewFor(st);
     const job = st.job || {};
     const s = slotOf(S.slot);
-    const key = [view, st.console?.host, st.paired, st.hasSession, st.backupReady, S.sig, st.selectionId, (st.slots || []).map(x => +!!x.excluded).join(''), st.readyToUpload, st.resumeDownload, running(),
+    const key = [view, view === 'credits' ? flowView(st) : '', st.console?.host, st.paired, st.hasSession, st.backupReady, S.sig, st.selectionId, (st.slots || []).map(x => +!!x.excluded).join(''), st.readyToUpload, st.resumeDownload, running(),
       view === 'edit' ? [S.slot, S.tab, S.detail[S.slot] ? 1 : 0, S.stats[S.slot] ? 1 : 0, s?.modified, JSON.stringify(s?.applied || null)].join(',') : '',
       view === 'connect' ? [S.searching, JSON.stringify(S.consoles)].join(',') : '',
       view === 'send' ? [job.kind === 'upload' && job.stage === 'uploaded', (st.slots || []).map(x => x.modified).join(''),
@@ -390,11 +452,26 @@
       ['signin', 'pair', 'download'].includes(view) ? signinKey(st) : ''].join('|');
     if (key === S.mainKey) return;
     const codeShown = !!main.querySelector('[data-signin-code]');
-    S.mainKey = key;
+    const newView = view !== S.shownView;
+    const had = main.contains(document.activeElement) && document.activeElement !== main ? focusKey(document.activeElement) : null;
+    S.mainKey = key; S.shownView = view;
     const scroll = window.scrollY;
-    main.innerHTML = ({connect: viewConnect, signin: viewSignin, pair: viewPair, download: viewDownload, edit: viewEdit, send: viewSend})[view]();
+    main.innerHTML = ({connect: viewConnect, signin: viewSignin, pair: viewPair, download: viewDownload, edit: viewEdit, send: viewSend, credits: viewCredits})[view]();
+    if (newView && motionOK()) { main.classList.remove('is-entering'); void main.offsetWidth; main.classList.add('is-entering'); }   // a new screen rises in
     if (view === 'edit') { afterEdit(); window.scrollTo(0, scroll); }
+    if (S.refocus) { main.querySelector('.round[aria-selected="true"]')?.focus({preventScroll: true}); S.refocus = false; }   // keyboard: stay on the section buttons
+    else if (had && !newView) { try { main.querySelector(had)?.focus({preventScroll: true}); } catch { /* not a selector */ } }
+    const to = S.scrollTo && document.getElementById(S.scrollTo);   // a character card's Edit: their part of World
+    if (to) { S.scrollTo = null; to.scrollIntoView({block: 'start', behavior: motionOK() ? 'smooth' : 'auto'}); }
     if (!codeShown && main.querySelector('[data-signin-code]')) main.querySelector('[data-signin-open]')?.focus();   // the code came: next, open GarlicSaves
+  }
+
+  // a selector that finds the same control again after a re-render: its id, or its action and the data it acts on
+  function focusKey(el) {
+    if (el.id && !/^f[a-z0-9]{7}$/.test(el.id)) return '#' + CSS.escape(el.id);
+    const keys = ['act', 'tab', 'view', 'what', 'who', 'file', 'key', 'world', 'edit', 'feature', 'value', 'line', 'group', 'gun', 'id'];
+    const attrs = keys.filter(k => el.dataset[k] != null).map(k => `[data-${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}="${CSS.escape(el.dataset[k])}"]`);
+    return attrs.length ? el.tagName.toLowerCase() + attrs.join('') : null;
   }
 
   // what the sign-in step (and the callouts on Pair and Download) show; the countdown is renderSigninLeft's
@@ -431,38 +508,41 @@
     } catch (e) { toast(T(ERR[e.code] || ERR.internal)); }
   }
 
+  // an empty state: an unlit porthole with its icon, one sentence, at most one action
+  const empty = (text, icon, action = '') => `<div class="empty"><span class="porthole">${ic(icon)}</span><p>${esc(text)}</p>${action}</div>`;
+
   function viewConnect() {
-    const list = S.consoles;
+    const list = S.consoles, found = !!list?.length;
     return `
       <section class="title-card"><span class="chip">Step 1</span><h1>Find your PS5</h1>
         <p>Turn the PS5 on and leave it on the home screen. It has to be on the same home network as this computer.</p></section>
       <div class="stack">
         ${openLocal()}
-        <div class="row">
-          <button class="btn primary" data-act="discover" ${S.searching ? 'disabled' : ''}>${S.searching ? 'Searching…' : 'Find my PS5'}</button>
-          <form class="row" data-form="ip"><label class="note" for="ip">Or type its IP address</label>
+        <div class="find">
+          <button class="btn ${found ? '' : 'primary'}" data-act="discover" ${S.searching ? 'disabled aria-busy="true"' : ''}>${ic(S.searching ? 'spinner' : 'search')}${S.searching ? 'Searching…' : 'Find my PS5'}</button>
+          <form data-form="ip"><label class="note" for="ip">Or type its IP address</label>
             <input id="ip" class="ip" inputmode="decimal" autocomplete="off" placeholder="192.168.1.50">
             <button class="btn" type="submit">Use this address</button></form>
         </div>
         ${list ? (list.length ? `<div class="fields">${list.map(c => `
           <div class="field"><div class="name">${esc(c.name)}<span class="help">${esc(c.host)}, system software ${esc(fw(c.firmware))}</span></div>
-          <div class="inputs"><button class="btn primary small" data-act="pick" data-host="${esc(c.host)}">Use this PS5</button></div></div>`).join('')}</div>`
-          : '<div class="empty">No PS5 answered. Check it is on and on the same network, or type its IP address.</div>') : ''}
+          <div class="inputs"><button class="btn primary small" data-act="pick" data-host="${esc(c.host)}">${ic('console')}Use this PS5</button></div></div>`).join('')}</div>`
+          : empty('No PS5 answered. Check it is on and on the same network, or type its IP address.', 'console')) : ''}
         ${jobBox('connect')}
       </div>
       <section class="caps" aria-labelledby="caps-h"><h2 id="caps-h">What you can change</h2>
         <p class="note">Story mode only. Every edit is made on a copy, checked against the value it replaces, and can be put back.</p>
-        <dl>${CAPS.map(([name, what, risk]) => `<div><dt>${name}</dt><dd>${what}</dd><dd class="r">${riskTag(risk)}</dd></div>`).join('')}</dl>
+        <dl>${CAPS.map(([name, what, risk, icon]) => `<div><dt><span class="porthole" aria-hidden="true">${ic(icon)}</span>${name}</dt><dd>${what}</dd><dd class="r">${riskTag(risk)}</dd></div>`).join('')}</dl>
       </section>`;
   }
 
   const CAPS = [
-    ['Money', 'Bank account and Family Savings, up to what the game can hold.', 'tested'],
-    ['Ammo', 'Refill or set the ammo for every weapon Lucia and Jason carry. Adding guns they don’t have yet is experimental.', 'tested'],
-    ['Stats', 'Fitness, overpowers and buffs, time played, distances, earnings, wanted levels and trophy counters, with the game’s own labels.', 'tested'],
-    ['Completion', 'Complete lines of the 100% checklist: robberies, fencing, collectibles, races and activities, stunts, challenges, hoops and the compendium. The new percentage shows before you save. Partly tested on PS5.', 'caution'],
-    ['World', 'Time of day and map visibility.', 'caution'],
-    ['All stats and Save data', 'Every one of the save’s values, with names or descriptions for almost all of them. For experts.', 'danger']];
+    ['Money', 'Bank account and Family Savings, up to what the game can hold.', 'tested', 'cash'],
+    ['Ammo', 'Refill or set the ammo for every weapon Lucia and Jason carry, and add guns they don’t have yet.', 'tested', 'ammo'],
+    ['Stats', 'Fitness, overpowers and buffs, time played, distances, earnings, wanted levels and trophy counters, with the game’s own labels.', 'tested', 'stats'],
+    ['Completion', 'Complete lines of the 100% checklist: robberies, fencing, collectibles, races and activities, stunts, challenges, hoops and the compendium. The new percentage shows before you save. Partly tested on PS5.', 'caution', 'checklist'],
+    ['World', 'Time of day, health, armour and the map, plus Lucia’s and Jason’s skills, special meter, criminal profile and relationship.', 'caution', 'world'],
+    ['All stats and Save data', 'Every one of the save’s values, with names or descriptions for almost all of them. For experts.', 'danger', 'data']];
 
   const fw = f => /^[0-9a-f]{8}$/i.test(f || '') ? `${Number(f.slice(0, 2))}.${f.slice(2, 4)}` : (f || 'unknown');
 
@@ -480,7 +560,7 @@
       <div class="stack">
         ${g.refused ? '<div class="callout danger" role="alert">GarlicSaves refused this sign-in. It may have been turned off, or it may have expired. Sign in again to go on.</div>' : ''}
         ${err}
-        <div class="row">${g.refused ? '<button class="btn primary" data-act="signin">Sign in again</button>' : '<button class="btn primary" data-act="signin-done">Continue</button>'}
+        <div class="row">${g.refused ? `<button class="btn primary" data-act="signin">${ic('sign-in', 1)}Sign in again</button>` : `<button class="btn primary" data-act="signin-done">Continue${ic('arrow-right', 1)}</button>`}
           ${g.stored ? `<button class="btn" data-act="signout" ${running() ? 'disabled' : ''}>Sign out</button>` : ''}</div>
         ${g.stored ? '<p class="note">Signing out only forgets the key on this computer.</p>' : ''}
         ${jobBox('signin')}
@@ -499,7 +579,7 @@
         <div class="panel signin-code" data-signin-code>
           <div class="lbl">Enter this code on GarlicSaves</div>
           <div class="code" data-no-i18n>${esc(s.code)}</div>
-          ${link ? `<a class="btn primary" data-signin-open href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open GarlicSaves</a>
+          ${link ? `<a class="btn primary" data-signin-open href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open GarlicSaves${ic('external', 1)}</a>
           <p class="note">To use another device, open this address there: <span class="addr" data-no-i18n>${esc(link)}</span></p>` : ''}
         </div>` : '';
     return `
@@ -512,7 +592,7 @@
         <div class="job" role="status"><div class="stage">${s.status === 'waiting' ? 'Waiting for you to approve the sign-in on GarlicSaves' : 'Asking GarlicSaves for a sign-in code…'}</div>
           ${s.status === 'waiting' ? '<div class="detail" data-signin-left></div>' : ''}
           <div class="bar"><span></span></div>
-          <div class="row" style="margin-top:10px"><button class="link" data-act="signin-cancel">Cancel</button></div></div>` : `
+          <div class="row"><button class="link" data-act="signin-cancel">Cancel</button></div></div>` : `
         <ol class="how">
           <li><strong>Click Sign in to GarlicSaves below.</strong><span class="path">Save Garage asks GarlicSaves for a code.</span></li>
           <li><strong>Open the GarlicSaves page, sign in and enter the code.</strong><span class="path">You can open it on this computer or on your phone.</span></li>
@@ -548,7 +628,7 @@
           <li><strong>On the PS5, open Data Transfer.</strong><span class="path">${PS5_TRANSFER}.</span></li>
           <li><strong>Pick “Save Garage Pairing” from the list.</strong><span class="path">The PS5 then says it can’t transfer data. That’s expected: the pairing has already happened.</span></li>
         </ol>
-        <div class="row"><button class="btn primary" data-act="pair" ${running() ? 'disabled' : ''}>Start pairing</button></div>
+        <div class="row"><button class="btn primary" data-act="pair" ${running() ? 'disabled' : ''}>${ic('pair')}Start pairing</button></div>
         ${jobBox('pair')}
       </div>`;
   }
@@ -588,7 +668,7 @@
   // the figure after the edits picked so far, once the app has worked it out
   function afterOf(s) {
     const P = S.preview[s.file], d = S.drafts[s.file];
-    if (!P?.data?.ok || P.busy || !d || (!Object.keys(d.completion || {}).length && !Object.keys(d.stats || {}).length && !gunCount(d.guns))) return null;
+    if (!P?.data?.ok || P.busy || !d || (!Object.keys(checklistPicks(d.completion)).length && !Object.keys(d.stats || {}).length && !gunCount(d.guns))) return null;
     return P.data.overall.computed;
   }
 
@@ -617,8 +697,8 @@
   function viewEdit() {
     const st = S.state;
     const s = slotOf(S.slot);
-    if (!s) return '<div class="empty">No story saves were found in this download.</div>';
-    const tabs = [['known', 'Known save fields'], ['money', 'Money'], ['ammo', 'Ammo'], ['stats', 'Stats'], ['completion', 'Completion'], ['personal', 'Player attributes'], ['world', 'World'], ['all', 'All stats'], ['data', 'Save data'], ['trophies', 'Trophies']];
+    if (!s) return empty('No story saves were found in this download.', 'save');
+    const sel = SECTIONS.some(([id]) => id === S.tab) ? S.tab : 'overview';
     return `
       <section class="title-card"><span class="chip">${label(s)}</span><h1 data-no-i18n>${esc(missionName(s))}</h1>
         <p><span>Save time</span> · <strong>${saveTime(s) || '<span>Save time unavailable</span>'}</strong></p>
@@ -640,14 +720,17 @@
       ${jobBox('recover')}`}
       ${(st.skipped || []).length ? `<div class="callout skipped"><div>Save Garage couldn’t read these saves, so they can’t be edited this time. They stay on the PS5 as they are, and you can edit the other saves as usual. Downloading again later may help.<ul class="skipped-list">${st.skipped.map(x => `
         <li><span>${label(x)}</span>: <span data-no-i18n>${esc(skippedName(x))}</span></li>`).join('')}</ul></div></div>` : ''}
-      <div class="editor">
-        <div class="tabs" role="tablist" aria-label="What to edit">${tabs.map(([id, name]) => `
-          <button role="tab" aria-selected="${S.tab === id}" data-act="tab" data-tab="${id}">${name}<span class="count" data-count="${id}"></span></button>`).join('')}</div>
-        <section role="tabpanel" id="panel">${panel(s)}</section>
-      </div>`;
+      <div class="sections" role="tablist" aria-label="What to edit">${SECTIONS.map(([id, name, icon]) => `
+        <button class="round" role="tab" id="tab-${id}" aria-selected="${sel === id}" aria-controls="panel" tabindex="${sel === id ? 0 : -1}" data-act="tab" data-tab="${id}"><span class="disc">${ic(icon)}<span class="tag" data-count="${id}"></span></span><span class="lbl">${name}</span></button>`).join('')}</div>
+      <section role="tabpanel" id="panel" aria-labelledby="tab-${sel}">${panel(s)}</section>`;
   }
 
+  // reading part of the save: what is happening, then the shape of what is coming
+  const loading = text => `<div class="loading" role="status">${esc(text)}</div><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div>`;
+  const failed = code => `<div class="callout danger">${esc(ERR[code] || ERR.internal)} <button class="btn small" data-act="reload">${ic('refresh')}Try again</button></div>`;
+
   function panel(s) {
+    if (!SECTIONS.some(([id]) => id === S.tab) || S.tab === 'overview') return panelOverview(s);
     if (S.tab === 'trophies') return panelTrophies(s);
     if (S.tab === 'money') return panelMoney(s);
     const d = S.detail[s.file];
@@ -667,10 +750,72 @@
     return '';
   }
 
-  const riskTag = r => ({tested: '<span class="risk tested">Tested on PS5</span>', caution: '<span class="risk caution">Not tested yet</span>',
-                         danger: '<span class="risk danger">Can break your save</span>', untested: '<span class="risk caution">Not tested on a PS5 yet</span>',
-                         experimental: '<span class="risk caution">Experimental, not tested on a PS5 yet</span>',
-                         stacks: '<span class="risk caution">May not be spendable</span>'})[r] || '';
+  // ---- the overview: Lucia and Jason with their levels and cash, and the bank. Reads World for the levels without
+  // holding up the page: the rings wait unlit until it arrives
+  const LEVEL_ICON = {muscle: 'strength', cardio: 'cardio', focus: 'focus'};
+  // the ring's tube segments, one per level: arcs of radius 30 on a 72-unit dial, a gap between each, from the top
+  function arcs(n) {
+    const slot = 360 / n, gap = n > 4 ? 14 : 16, pt = a => { const r = a * Math.PI / 180; return `${(36 + 30 * Math.sin(r)).toFixed(2)} ${(36 - 30 * Math.cos(r)).toFixed(2)}`; };
+    return Array.from({length: n}, (_, i) => `M${pt(i * slot + gap / 2)}A30 30 0 0 1 ${pt((i + 1) * slot - gap / 2)}`);
+  }
+  const dial = (level, n) => `<svg viewBox="0 0 72 72">${arcs(n).map((d, i) => `<path class="ring-seg${i < level ? ' is-lit' : ''}" d="${d}"/><path class="ring-core${i < level ? ' is-lit' : ''}" d="${d}"/>`).join('')}</svg>`
+    + `<span class="ring-val fig">${level ? level : '–'}<small>/${n}</small></span>`;
+  // a skill ring: label and icon, the level of max (0: not known yet), was: the level before an edit
+  function ring({label, icon, level, max, was = null, labelFor = '', changed = false}) {
+    const edited = changed || (was != null && was !== level);
+    const lbl = labelFor ? `<label class="ring-lbl" for="${labelFor}">${ic(icon)}${label}</label>`
+      : `<span class="ring-lbl">${ic(icon)}${label}${level ? `<span class="vh"> ${level}/${max}</span>` : ''}</span>`;
+    return `<div class="ring${edited ? ' is-changed' : ''}${level ? '' : ' is-pending'}" data-level="${level || 0}">
+      <div class="ring-dial" aria-hidden="true">${dial(level, max)}</div>${lbl}${labelFor ? '' : `<span class="ring-was">${was != null && was !== level ? `was ${was}` : ''}</span>`}</div>`;
+  }
+
+  function panelOverview(s) {
+    const W = S.world[s.file], d = draftOf(s.file), dw = d.world || {}, items = s.items || [];
+    const L = W && !W.failed ? W.levels : null;
+    const shown = x => { const dr = x && d.money[`${x.inv}:${x.idx}`]; return dr ? dr.newValue : x?.value; };
+    const why = !W ? '' : W.failed ? ERR[W.failed] || ERR.internal : !L ? 'This part of the save can’t be read yet.' : L.problem ? ERR['save_' + L.problem] || ERR.save_layout_changed : '';
+    const card = (key, inv, name, focus) => {
+      const c = L && !L.problem ? L.characters?.find(x => x.key === key) : null, lv = dw.levels?.[key] || {};
+      const rings = LEVELS.map(a => {
+        const x = c?.levels?.[a], n = x ? x.max + 1 : (a === 'muscle' ? 5 : 4);
+        if (!x) return ring({label: LEVEL_LABEL[a], icon: LEVEL_ICON[a], level: 0, max: n});
+        const now = x.value + 1;
+        return ring({label: LEVEL_LABEL[a], icon: LEVEL_ICON[a], level: lv[a] != null ? lv[a] + 1 : now, max: n, was: lv[a] != null ? now : null});
+      }).join('');
+      const cash = items.find(x => x.kind === 'cash' && x.inv === inv), v = shown(cash);
+      return `<article class="char" style="--tube: var(--sg-tube-${key})" aria-labelledby="ov-${key}">
+        <div class="char-art"><img src="art/${key}-portrait-1200.webp" alt="" width="900" height="1200" style="object-position: ${focus}" decoding="async"><div class="char-name"><h2 id="ov-${key}">${name}</h2><i class="dot" aria-hidden="true"></i></div></div>
+        <div class="char-rings">${rings}</div>${why ? `<p class="char-msg">${esc(why)}</p>` : '<div></div>'}
+        <footer class="char-foot"><div class="char-stat"><span class="lbl">Cash</span><span class="${cash ? 'cash' : 'none'} fig">${cash ? '$' + nf.format(v) : '–'}</span>${cash && v !== cash.value ? `<span class="was">was $${nf.format(cash.value)}</span>` : ''}</div>
+          <button class="btn small quiet go" id="ov-${key}-go" aria-labelledby="ov-${key}-go ov-${key}" data-act="tab" data-tab="personal" data-who="${key}">Edit${ic('chevron-right', 1)}</button></footer>
+      </article>`;
+    };
+    const bank = items.find(x => x.kind === 'bank'), sav = items.find(x => x.kind === 'savings');
+    const bv = shown(bank), changed = bank && bv !== bank.value;
+    const bankCard = `<article class="bank${bank || sav ? '' : ' is-empty'}" aria-labelledby="ov-bank">
+        <div class="bank-stack">${bankFace(bank, sav, shown, 'ov-bank')}</div>
+        <p class="bank-note">${bank ? esc(`Up to $${nf.format(bank.max)}: what the bank’s own money boxes hold at this point in the story.`) : esc('Balances of 0 aren’t stored in the save, so they don’t show here.')}</p>
+        <footer class="bank-foot"><span class="was">${changed ? `was $${nf.format(bank.value)}` : ''}</span>
+          <button class="btn small quiet go" id="ov-bank-go" aria-labelledby="ov-bank-go ov-bank" data-act="tab" data-tab="money">Edit${ic('chevron-right', 1)}</button></footer>
+      </article>`;
+    return `<div class="overview">${card('lucia', 0, 'Lucia', '50% 18%')}${card('jason', 1, 'Jason', '50% 14%')}${bankCard}</div>
+      ${!W ? '<p class="vh" role="status">Reading this save…</p>' : ''}`;
+  }
+
+  // BuckMe's card face, with Family Savings tucked behind it. The amounts are the ones the save will have; data-face
+  // marks them so the Money section can update them as you type
+  function bankFace(bank, sav, shown, id) {
+    return `<div class="bank-face" data-sheen><div class="bank-brand"><b data-no-i18n>BuckMe</b><span class="bank-chip" aria-hidden="true"></span></div>
+        <div class="bank-bal"><span class="lbl"${id ? ` id="${id}"` : ''}>Bank account</span><span class="fig"${bank ? ` data-face="${bank.inv}:${bank.idx}"` : ''}>${bank ? '$' + nf.format(shown(bank)) : '–'}</span></div></div>
+      ${sav ? `<div class="bank-tuck"><span>Family Savings</span><span class="fig" data-face="${sav.inv}:${sav.idx}">$${nf.format(shown(sav))}</span></div>` : ''}`;
+  }
+
+  const riskTag = r => ({tested: `<span class="risk tested">${sign('tested')}Tested on PS5</span>`, caution: `<span class="risk caution">${sign('caution')}Not tested yet</span>`,
+                         danger: `<span class="risk danger">${sign('danger')}Can break your save</span>`, untested: `<span class="risk caution">${sign('caution')}Not tested on a PS5 yet</span>`,
+                         experimental: `<span class="risk caution">${sign('caution')}Experimental, not tested on a PS5 yet</span>`,
+                         stacks: `<span class="risk caution">${sign('caution')}May not be spendable</span>`})[r] || '';
+  // a road sign: tested (green square), caution (yellow diamond), danger (red octagon)
+  function sign(kind) { return `<svg aria-hidden="true"><use href="#i-sign-${kind}"/></svg>`; }
 
   // ---- drafts: what the user wants each save to look like, always relative to the original save
   function seedDraft(s) {
@@ -699,15 +844,30 @@
   const repairOn = (file, key) => !!draftOf(file).repairOn?.[key];
   const draftList = d => ({money: Object.values(d.money), ammo: Object.values(d.ammo), stats: Object.values(d.stats), world: {...(d.world || {})},
                            raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {}))});
-  const compCount = c => ['compendium', 'discovery', 'challenges', 'gyms', 'activities', 'robberies', 'fencing', 'activities2', 'hoops', 'vehicles', 'collectibles', 'cheats', 'awards', 'skipTask', 'rangeAccess'].filter(k => c && c[k]).length;
+  // the Completion parts the 100% checklist counts, one change each
+  const COMP_PARTS = ['compendium', 'discovery', 'challenges', 'gyms', 'activities', 'robberies', 'fencing', 'activities2', 'hoops', 'vehicles', 'collectibles'];
+  const partCount = c => COMP_PARTS.filter(k => c && c[k]).length;
+  // the cheats pick (challenges.apply_cheats): {cheats: 'all' | [ids], story_flag: true}, or the older {trackers}, as
+  // [unlocks cheats, sets the story flag]. On a save whose cheats are read, what it has already isn't a change (a pick
+  // copied from another save can hold that)
+  function cheatPick(p, C) {
+    if (!p) return [false, false];
+    if (p.trackers) return [true, false];
+    const known = !!(C && !C.problem && C.cheats?.length), all = known && C.cheats.every(c => c.unlocked && c.trackerDone);
+    return [p.cheats === 'all' ? !all : (p.cheats || []).length > 0, !!p.story_flag && !(known && C.storyFlag?.set)];
+  }
+  // Completion picks as changes: one per part, and the cheats up to two (unlocking them, using them before the ending)
+  const compCount = (c, file) => partCount(c) + (c?.awards ? 1 : 0) + (c?.cheats?.prepare || c?.cheats?.candidate ? 1 : 0) + cheatPick(c?.cheats, S.comp[file]?.cheats).filter(Boolean).length;
+  // what the checklist preview works with: the cheats change no 100% line, so they're left out of it
+  const checklistPicks = c => Object.fromEntries(Object.entries(c || {}).filter(([k]) => k !== 'cheats'));
   // World edits: each key is one change, except a character's object ({meter, skills, profile, vest}), where each counts,
   // and the levels and capacities ({lucia: {muscle, cardio, focus}, jason: {...}}), where each value counts
   const worldCount = w => Object.entries(w || {}).reduce((n, [k, v]) => n + (k === 'lucia' || k === 'jason' ? Object.keys(v || {}).length
     : k === 'levels' || k === 'growth' ? Object.values(v || {}).reduce((m, c) => m + Object.keys(c || {}).length, 0) : 1), 0);
   // guns to add: {lucia: [weapon ids], jason: [...]}, each gun one change
   const gunCount = g => Object.values(g || {}).reduce((n, v) => n + (v || []).length, 0);
-  const editCount = d => Object.keys(d.money).length + Object.keys(d.ammo).length + Object.keys(d.stats).length + worldCount(d.world)
-                         + Object.keys(d.raw || {}).length + compCount(d.completion) + gunCount(d.guns);
+  const editCount = (d, file) => Object.keys(d.money).length + Object.keys(d.ammo).length + Object.keys(d.stats).length + worldCount(d.world)
+                         + Object.keys(d.raw || {}).length + compCount(d.completion, file) + gunCount(d.guns);
   const stable = v => v && typeof v === 'object' && !Array.isArray(v) ? `{${Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',')}}` : JSON.stringify(v);
   function normalizeWorld(world) {
     const w = {...world};
@@ -734,7 +894,7 @@
     if (type === 'bool') {
       const on = dr ? !!dr.newValue : !!value;
       return `<div class="cell ${changed ? 'changed' : ''}"><span class="lbl">${esc(label)}</span>
-        <label class="toggle"><input type="checkbox" data-edit="${kind}" data-key="${esc(key)}" data-unit="flag" data-type="bool" data-orig="${value ? 1 : 0}" ${attrs} ${on ? 'checked' : ''}> ${on ? 'Yes' : 'No'}</label>
+        <label class="toggle"><input type="checkbox" data-edit="${kind}" data-key="${esc(key)}" data-unit="flag" data-type="bool" data-orig="${value ? 1 : 0}" ${attrs} ${on ? 'checked' : ''}><span class="track" aria-hidden="true"></span> ${on ? 'Yes' : 'No'}</label>
         <span class="was">${changed ? 'was ' + (value ? 'yes' : 'no') : ''}</span></div>`;
     }
     const id = 'f' + Math.random().toString(36).slice(2, 9);
@@ -783,24 +943,29 @@
                           : `Up to $${nf.format(x.max)}: what the bank’s own money boxes hold at this point in the story. Shops can spend all of it. The limit grows as the story goes on.`,
                         savings: `Up to $${nf.format(x.max)}.`, cash: `Up to $${nf.format(x.max)}, the size of the wallet.`})[x.kind];
     const stacksOpt = (x, key, on) => `<div class="stacks-opt">
-        <div class="row"><label class="toggle small"><input type="checkbox" data-stacks="${key}" data-max="${x.max}" data-max-stacks="${x.maxStacks}" ${on ? 'checked' : ''}> Allow more than $${nf.format(x.max)} (experimental)</label>${riskTag('stacks')}</div>
+        <div class="row"><label class="toggle small"><input type="checkbox" role="switch" data-stacks="${key}" data-max="${x.max}" data-max-stacks="${x.maxStacks}" ${on ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Allow more than $${nf.format(x.max)} (experimental)</label>${riskTag('stacks')}</div>
         <span class="help">Up to $${nf.format(x.maxStacks)}. Amounts above $${nf.format(x.max)} go into extra stacks the game may not let you spend: a player couldn’t make a phone payment with them. Save Garage adds at most ${nf.format(x.stackCap ?? 100)} stacks: with thousands of them, the game nearly froze whenever it paid. Use it only if you’re fine with that.</span></div>`;
-    return `
-      <div class="group"><div class="section-head"><h2>Money</h2>${riskTag('tested')}
-        <p>Balances of 0 aren’t stored in the save, so they don’t show here. Get a little money in the game, save, and download again to edit them.</p></div>
-      ${items.length ? `<div class="fields">${items.map(x => {
+    const d = draftOf(s.file), shown = x => { const dr = x && d.money[`${x.inv}:${x.idx}`]; return dr ? dr.newValue : x?.value; };
+    const bank = items.find(x => x.kind === 'bank'), sav = items.find(x => x.kind === 'savings');
+    const who = x => x.kind !== 'cash' ? '' : `<img class="av" src="art/${x.inv === 0 ? 'lucia' : 'jason'}-avatar-256.webp" alt="" width="256" height="256" decoding="async">`;
+    const rows = items.map(x => {
         const key = `${x.inv}:${x.idx}`, exp = x.kind === 'bank' && x.maxStacks > x.max, on = exp && stacksOn(s.file, key), lim = on ? x.maxStacks : x.max;
         return `
-        <div class="field"><div class="name">${esc(name(x))}<span class="help${over(x) || extra(x) ? ' warn' : ''}">${esc(help(x) + fixNote(x))}</span></div>
+        <div class="field${x.kind === 'cash' ? ' cashfield' : ''}" style="--tube: var(--sg-tube-${x.inv === 0 ? 'lucia' : 'jason'})"><div class="name">${who(x)}${esc(name(x))}<span class="help${over(x) || extra(x) ? ' warn' : ''}">${esc(help(x) + fixNote(x))}</span></div>
           <div class="inputs">${cell({kind: 'money', key, label: 'Amount in dollars', value: x.value, display: String(x.value), unit: 'money', type: 'int', max: lim, wide: true, money: true,
-            attrs: `data-inv="${x.inv}" data-idx="${x.idx}" data-label="${esc(name(x))}"`, extra: `<button class="btn small" data-act="fill" data-to="${lim}">Max</button>`
+            attrs: `data-inv="${x.inv}" data-idx="${x.idx}" data-label="${esc(name(x))}"`, extra: `<button class="btn small quiet" data-act="fill" data-to="${lim}">Max</button>`
               + (x.stuck > 0 ? ` <button class="btn small primary" data-act="unstick" data-inv="${x.inv}" data-idx="${x.idx}" data-value="${x.value}" data-to="${Math.min(x.value, x.max)}">Make it spendable</button>` : '')
               + (over(x) ? ` <button class="btn small primary" data-act="unstack" data-to="${x.max}">Make it spendable</button>` : '')
               + (extra(x) && !(x.stuck > 0) ? (repairOn(s.file, key) ? ` <span class="note">Will be fixed. Save edits to apply it.</span> <button class="btn small" data-act="repair-undo" data-key="${key}">Undo</button>`
                 : ` ${riskTag('untested')} <button class="btn small primary" data-act="repair" data-inv="${x.inv}" data-idx="${x.idx}" data-value="${x.value}" data-stacks="${x.value > x.max ? 1 : 0}">Fix the BuckMe limit</button>`) : '')})}
           ${exp ? stacksOpt(x, key, on) : ''}</div></div>`;
-      }).join('')}</div>`
-        : '<div class="empty">This save has no money balances to edit.</div>'}</div>`;
+      }).join('');
+    return `
+      <div class="group"><div class="section-head"><h2>Money</h2>${riskTag('tested')}
+        <p>Balances of 0 aren’t stored in the save, so they don’t show here. Get a little money in the game, save, and download again to edit them.</p></div>
+      ${!items.length ? empty('This save has no money balances to edit.', 'cash')
+        : bank || sav ? `<div class="money-top"><div class="bank-stack" aria-hidden="true">${bankFace(bank, sav, shown)}</div><div class="fields">${rows}</div></div>`
+        : `<div class="fields">${rows}</div>`}</div>`;
   }
 
   // ticking the bank's extra stacks raises its field and Max to maxStacks, and its change asks for stacks; unticking
@@ -828,27 +993,31 @@
       const rows = by(inv);
       if (!rows.length) return '';
       const carried = (d.weapons || []).filter(w => w.inv === inv), unnamed = carried.filter(w => !w.label).length;
-      const guns = carried.filter(w => w.label).map(w => `<li>${esc(w.label)}${w.kind ? ` <span class="kind">${esc(w.kind)}</span>` : ''}</li>`).join('')
-        + (unnamed ? `<li class="kind">${unnamed} more not identified yet</li>` : '');
-      return `<div class="group"><div class="section-head"><h3>${who}</h3><div class="head-actions"><button class="btn small" data-act="fillall" data-scope="ammo-${inv}">Refill all</button></div></div>
+      const guns = carried.filter(w => w.label).map(w => gunTile(w)).join('')
+        + (unnamed ? `<li class="kind more">${unnamed} more not identified yet</li>` : '');
+      return `<div class="group"><div class="section-head"><h3>${person(inv ? 'jason' : 'lucia', who)}</h3><div class="head-actions"><button class="btn small" data-act="fillall" data-scope="ammo-${inv}">Refill all</button></div></div>
         ${guns ? `<p class="note">Weapons carried</p><ul class="weapons">${guns}</ul>` : ''}
         <div class="fields">${rows.map(a => {
           const help = a.full ? `A full load is ${nf.format(a.full)}.` : `Can go up to ${nf.format(a.max)}. The game’s full load for this isn’t known yet.`;
           return `<div class="field"><div class="name">${esc(a.label)}<span class="help">${help}</span></div>
             <div class="inputs" data-scope="ammo-${inv}">${cell({kind: 'ammo', key: `${a.inv}:${a.idx}`, label: a.type.startsWith('thrown') ? 'How many' : 'Rounds', value: a.value, display: String(a.value), unit: 'count', type: 'int', min: 1, max: a.max,
               attrs: `data-inv="${a.inv}" data-idx="${a.idx}" data-label="${esc(a.label + ', ' + who)}" data-full="${a.full || ''}" data-max="${a.max}"`,
-              extra: a.full ? `<button class="btn small" data-act="fill" data-to="${a.full}">Full</button>` : `<button class="btn small" data-act="fill" data-to="${a.max}">Max</button>`})}</div></div>`;
+              extra: a.full ? `<button class="btn small quiet" data-act="fill" data-to="${a.full}">Full</button>` : `<button class="btn small quiet" data-act="fill" data-to="${a.max}">Max</button>`})}</div></div>`;
         }).join('')}</div></div>`;
     };
     return `<div class="section-head"><h2>Ammo</h2>${riskTag('tested')}
         <p>Only ammo a character is carrying is listed. To add a new type, pick some up in the game first. Tested on a PS5: the game keeps up to a full load and cuts larger amounts back to it.</p></div>
-      ${d.ammo.length ? block(0, 'Lucia') + block(1, 'Jason') : '<div class="empty">Neither character is carrying ammo in this save.</div>'}
+      ${d.ammo.length ? block(0, 'Lucia') + block(1, 'Jason') : empty('Neither character is carrying ammo in this save.', 'ammo')}
       ${gunsSection(s, d)}`;
   }
 
   // ---- guns: add the guns a character doesn't have yet, built as the game builds a gun you buy (guns.py)
+  // a gun as a tile: its picture (or the gun icon), its name and its kind; the names are the game's, never translated
+  const gunTile = g => `<li><span class="pic">${weaponPic(g.name, g.label)}</span><span class="nm">${esc(g.label)}</span>${g.kind ? `<span class="kind">${esc(g.kind)}</span>` : ''}</li>`;
   const gunItem = (who, g, on) => `<li class="${on ? 'on' : ''}"><label><input type="checkbox" data-gun="${who}" data-id="${esc(g.id)}" ${on ? 'checked' : ''}>
-    <span>${esc(g.label)}${g.kind ? ` <span class="kind">${esc(g.kind)}</span>` : ''}${g.ammo ? ` <span class="kind">×${nf.format(g.ammo)}</span>` : ''}</span></label></li>`;
+    <span class="pic">${weaponPic(g.name, g.label)}</span><span class="nm">${esc(g.label)}</span><span class="kind">${esc([g.kind, g.ammo ? `×${nf.format(g.ammo)}` : ''].filter(Boolean).join(' '))}</span></label></li>`;
+  // Lucia or Jason in a heading: their round avatar, then the name
+  const person = (key, name) => `<span class="who" style="--tube: var(--sg-tube-${key})"><img src="art/${key}-avatar-256.webp" alt="" width="256" height="256" decoding="async">${esc(name)}</span>`;
   const gunSum = (c, picked) => {
     const slots = c.offered.filter(g => picked.has(g.id)).reduce((a, g) => a + g.rows, 0);
     return picked.size ? `${picked.size} picked, using ${nf.format(slots)} of the ${nf.format(c.itemsFree)} free inventory slots.` : 'None picked yet.';
@@ -871,15 +1040,15 @@
         help = `${c.offered.length === 1 ? '1 gun can be added.' : `${nf.format(c.offered.length)} guns can be added.`} <span data-gun-sum="${c.key}">${gunSum(c, picked)}</span>`;
         ctl = `<ul class="weapons guns">${c.offered.map(g => gunItem(c.key, g, picked.has(g.id))).join('')}</ul>
           <div class="row"><button class="btn small" data-act="guns-all" data-who="${c.key}" ${picked.size === c.offered.length ? 'disabled' : ''}>Pick all</button>
-            <button class="btn small" data-act="guns-none" data-who="${c.key}" ${picked.size ? '' : 'disabled'}>Clear</button></div>`;
+            <button class="btn small quiet" data-act="guns-none" data-who="${c.key}" ${picked.size ? '' : 'disabled'}>Clear</button></div>`;
       }
       if (c.left?.length) help += ` ${c.left.length === 1 ? '1 is' : `${nf.format(c.left.length)} are`} left alone: the character has its ammo without the weapon, which no save has shown.`;
-      return `<div class="field gunfield"><div class="name">${esc(c.name)}<span class="help">${help}</span></div><div class="inputs">${ctl}</div></div>`;
+      return `<div class="field gunfield"><div class="name">${person(c.key, c.name)}<span class="help">${help}</span></div><div class="inputs">${ctl}</div></div>`;
     }).join('');
     const offered = new Set(known.map(g => g.id));       // a gun one character can't be given but the other can isn't listed
     const no = [...new Map(Object.values(G.notOffered || {}).flat().filter(g => !offered.has(g.id)).map(g => [g.id, g])).values()];
     const left = no.length ? `<p class="note">Can’t be added yet, because no game save shows their default parts:</p>
-      <ul class="weapons">${no.map(g => `<li>${esc(g.label)}${g.kind ? ` <span class="kind">${esc(g.kind)}</span>` : ''}</li>`).join('')}</ul>` : '';
+      <ul class="weapons">${no.map(g => gunTile(g)).join('')}</ul>` : '';
     return head + `<div class="fields">${rows}</div>${left}</div>`;
   }
 
@@ -930,8 +1099,8 @@
             value: e.value, display: type === 'bool' ? '' : toDisplay(e.value, unit), unit, type: type === 'bool' ? 'bool' : (e.type === 'float' ? 'float' : 'int'),
             step: e.type === 'float' || unit === 'ms' ? step : 1, max: e.type === 'bool' || f.max == null ? null : maxShown(f),
             attrs: `data-group="${esc(e.group)}" data-row="${e.row}" data-base="${e.base}" data-qual="${e.qual}" data-owner="${e.owner}" data-label="${esc(f.label + ' (' + OWNER[e.owner] + ')')}"`});
-        }).join('')}${f.autoTotal ? (() => { const t = f.entries.find(e => e.owner === 0); return `<div class="cell auto narrow"><span class="lbl">Total, updates itself</span>
-          <span class="with-unit"><input type="number" disabled value="${esc(toDisplay(t.value, unit))}" data-total="${esc(f.id)}" data-orig="${t.value}"></span><span class="was"></span></div>`; })() : ''}
+        }).join('')}${f.autoTotal ? (() => { const t = f.entries.find(e => e.owner === 0); return `<div class="cell auto narrow"><span class="lbl" id="total-${esc(f.id)}">Total, updates itself</span>
+          <span class="with-unit"><input type="number" disabled value="${esc(toDisplay(t.value, unit))}" data-total="${esc(f.id)}" data-orig="${t.value}" aria-labelledby="total-${esc(f.id)}"></span><span class="was"></span></div>`; })() : ''}
         </div></div>`;
     };
     const cats = CATS.map(([id, name, help]) => {
@@ -983,10 +1152,10 @@
     return `<div class="section-head"><h2>All stats</h2>${riskTag('danger')}
         <p>Every stat in this save, ${nf.format(statIndex(s.file).length)} in all. Stats the game shows on its stats screens use the game’s own wording; other names were matched by their hash and are very likely right. Where the real name is still unknown but the saves show what a stat holds, it gets a plain description in italics. The rest are shown as numbers.
         Stats the game uses usually change between your saves, so that filter is on by default. Change one thing at a time.</p></div>
-      <div class="finder"><input type="search" placeholder="Search, for example kills, time running, or #103" value="${esc(f.q)}" data-find="q" aria-label="Search stats">
-        <label><input type="checkbox" data-find="varies" ${f.varies ? 'checked' : ''}> Only stats that change between my saves</label>
-        <label><input type="checkbox" data-find="named" ${f.named ? 'checked' : ''}> Only named stats</label>
-        <label><input type="checkbox" data-find="game" ${f.game ? 'checked' : ''}> Only stats the game shows</label></div>
+      <div class="finder"><span class="search">${ic('search')}<input type="search" placeholder="Search, for example kills, time running, or #103" value="${esc(f.q)}" data-find="q" aria-label="Search stats"></span>
+        <label class="toggle"><input type="checkbox" role="switch" data-find="varies" ${f.varies ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Only stats that change between my saves</label>
+        <label class="toggle"><input type="checkbox" role="switch" data-find="named" ${f.named ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Only named stats</label>
+        <label class="toggle"><input type="checkbox" role="switch" data-find="game" ${f.game ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Only stats the game shows</label></div>
       <div id="allrows">${allRows(s)}</div>`;
   }
 
@@ -996,13 +1165,14 @@
     if (!list.length) return '<div class="empty">No stats match. Clear the search or turn off a filter.</div>';
     return `<table class="raw"><thead><tr><th>Stat</th><th>Whose</th><th>Type</th><th>Value</th></tr></thead><tbody>${shown.map(x => {
       const dr = draftOf(s.file).stats[`${x.g}:${x.r}`];
+      const lid = 'st-' + x.g.replace(/[^\w-]/g, '') + '-' + x.r;
       const attrs = `data-edit="stat" data-key="${esc(x.g)}:${x.r}" data-group="${esc(x.g)}" data-row="${x.r}" data-base="${x.b}" data-qual="${x.q}" data-owner="${x.o}" data-label="${esc(x.name + ' (' + x.owner + ')')}"`;
       let input;
       if (x.locked) input = `<span class="lock">${esc(fmtRaw(x.v, x.type))}, managed by the Money tab</span>`;
-      else if (x.type === 'bool') input = `<label class="toggle"><input type="checkbox" ${attrs} data-type="bool" data-unit="flag" data-orig="${x.v ? 1 : 0}" ${(dr ? dr.newValue : x.v) ? 'checked' : ''}> ${(dr ? dr.newValue : x.v) ? 'true' : 'false'}</label>`;
+      else if (x.type === 'bool') input = `<label class="toggle"><input type="checkbox" ${attrs} data-type="bool" data-unit="flag" data-orig="${x.v ? 1 : 0}" ${(dr ? dr.newValue : x.v) ? 'checked' : ''}><span class="track" aria-hidden="true"></span> ${(dr ? dr.newValue : x.v) ? 'true' : 'false'}</label>`;
       else input = `<input type="number" ${attrs} data-type="${x.type === 'float' ? 'float' : 'int'}" data-unit="${x.type === 'float' ? 'raw-float' : 'count'}" min="0" max="${capOf(x)}" step="${x.type === 'float' ? 'any' : 1}"
-        data-init="${esc(String(x.v))}" data-orig="${esc(JSON.stringify(x.v))}" value="${esc(String(dr ? dr.newValue : x.v))}">`;
-      return `<tr class="${dr ? 'changed' : ''}"><td class="key${x.meaning && !x.game ? ' described' : ''}">${esc(x.game || x.name)}<small>${x.game ? esc(x.name) + ', ' : x.qlab ? esc(x.qlab) + ', ' : ''}${x.meaning && !x.game ? 'real name unknown, described from how it behaves in saves, ' : ''}#${x.b}${x.q ? ' / #' + x.q : ''}</small></td><td>${esc(x.owner)}</td><td>${esc(x.type)}${x.type === 'bool' ? '' : `<small>up to ${esc(compact.format(capOf(x)))}</small>`}</td><td>${input}${x.means ? `<small class="means">${esc(x.means.kind)}: ${esc(x.means.text)}</small>` : ''}</td></tr>`;
+        data-init="${esc(String(x.v))}" data-orig="${esc(JSON.stringify(x.v))}" value="${esc(String(dr ? dr.newValue : x.v))}" aria-labelledby="${lid}">`;
+      return `<tr class="${dr ? 'changed' : ''}"><td class="key${x.meaning && !x.game ? ' described' : ''}"><span id="${lid}">${esc(x.game || x.name)}</span><small>${x.game ? esc(x.name) + ', ' : x.qlab ? esc(x.qlab) + ', ' : ''}${x.meaning && !x.game ? 'real name unknown, described from how it behaves in saves, ' : ''}#${x.b}${x.q ? ' / #' + x.q : ''}</small></td><td>${esc(x.owner)}</td><td>${esc(x.type)}${x.type === 'bool' ? '' : `<small>up to ${esc(compact.format(capOf(x)))}</small>`}</td><td>${input}${x.means ? `<small class="means">${esc(x.means.kind)}: ${esc(x.means.text)}</small>` : ''}</td></tr>`;
     }).join('')}</tbody></table>${list.length > shown.length ? `<div class="more"><button class="btn small" data-act="more">Show more (${nf.format(list.length - shown.length)} left)</button></div>` : ''}`;
   }
 
@@ -1133,9 +1303,10 @@
     if (st.length) await setStunts(file, st);
     else { S.mainKey = ''; renderMain(); renderPending(); renderCounts(); }
   }
+  // Clear picks: the checklist's picks; the cheats pick has its own Undo
   async function clearPicks(file) {
-    const d = draftOf(file);
-    d.completion = d.completion.awards ? {awards: d.completion.awards} : {};
+    const d = draftOf(file), cheats = d.completion?.cheats;
+    d.completion = {...(cheats ? {cheats} : {}), ...(d.completion.awards ? {awards: d.completion.awards} : {})};
     await setStunts(file, []);
   }
 
@@ -1143,12 +1314,12 @@
   function schedulePreview(file) {
     const P = S.preview[file] || (S.preview[file] = {});
     const d = draftOf(file);
-    const body = {file, stats: Object.values(d.stats), completion: d.completion, guns: d.guns || {}};
+    const body = {file, stats: Object.values(d.stats), completion: checklistPicks(d.completion), guns: d.guns || {}};
     const sig = JSON.stringify(body);
     if (sig === P.want) return;
     P.want = sig;
     clearTimeout(P.t);
-    if (!Object.keys(d.completion || {}).length && !Object.keys(d.stats).length && !gunCount(d.guns)) { P.data = null; P.sig = sig; P.busy = false; return; }
+    if (!Object.keys(body.completion).length && !Object.keys(d.stats).length && !gunCount(d.guns)) { P.data = null; P.sig = sig; P.busy = false; return; }
     P.busy = true;
     P.t = setTimeout(async () => {
       let data;
@@ -1162,7 +1333,7 @@
   function compSummary(s) {
     const C = S.comp[s.file], ck = C.checklist, P = S.preview[s.file] || {}, d = draftOf(s.file);
     const now = ck?.overall ? (ck.overall.stored ?? ck.overall.computed) : null;
-    const picks = compCount(d.completion) - (d.completion.awards ? 1 : 0) + ((S.stuntSel[s.file]?.size) ? 1 : 0);
+    const picks = partCount(d.completion) + ((S.stuntSel[s.file]?.size) ? 1 : 0);      // the cheats change no 100% line
     const ready = P.data?.ok && !P.busy;
     const after = picks && ready ? P.data.overall.computed : null;
     const pct = v => v == null ? '–' : `${nf2.format(v)}%`;
@@ -1180,7 +1351,7 @@
         <div class="row">
           <button class="btn primary" data-act="pick-all">Pick everything that can be done</button>
           ${picks ? '<button class="btn" data-act="pick-none">Clear picks</button>' : ''}
-          <label class="toggle small"><input type="checkbox" data-act="pick-exp" ${exp ? 'checked' : ''}> Include experiments (Bret’s decks, book swaps, magazine styles, cocaine flamingos)</label>
+          <label class="toggle small"><input type="checkbox" role="switch" data-act="pick-exp" ${exp ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Include experiments (Bret’s decks, book swaps, magazine styles, cocaine flamingos)</label>
         </div>
         ${failed.length ? `<div class="callout danger">These picks don’t work on this save, so saving would fail: ${failed.map(esc).join(', ')}. Undo them, or reload the save.</div>` : ''}
         <p class="note">Each pick marks things found and completed the way the game records them, sets the counters to match, and works the 100% figure out again. Prize money, rewards and trophies aren’t given.</p>
@@ -1217,7 +1388,7 @@
       const lines = ck.lines.filter(l => l.section === sec);
       const done = lines.filter(l => l.done || (l.percent ?? 0) >= 100).length;
       return `<div class="group"><div class="section-head"><h3>${esc(sentence(sec).replace(' & ', ' and '))}</h3><span class="note">${done} of ${lines.length} lines done</span></div>
-        <table class="raw ck"><thead><tr><th>Line</th><th class="num">In this save</th><th class="num">Worth</th><th></th></tr></thead>
+        <table class="raw ck"><thead><tr><th>Line</th><th class="num">In this save</th><th class="num">Worth</th><th><span class="vh">Complete</span></th></tr></thead>
           <tbody>${lines.map(l => lineRow(s, l, after[l.key])).join('')}</tbody></table></div>`;
     }).join('');
   }
@@ -1297,10 +1468,59 @@
   const nearGoalLabel = 'Prepare the last action';
   const cheatText = c => `${c.name ? `<span class="cheat-name" data-no-i18n>${esc(c.name)}</span>` : ''}<span class="${c.name ? 'effect' : 'cheat-name'}">${esc(c.effect)}</span>
     <span class="help"><b>To unlock:</b> ${esc(c.unlock)}</span>`;
+
+  // ---- cheats: GTA VI's 61 story cheats (challenges.read_cheats; engine/cheatdata.py is EizoVoid's mapping from
+  // GTA-VI-61-CheatCodes-Unlocker, whose author tested the unlock on a PS5). One pick unlocks them all the way the game
+  // unlocks one ({cheats: 'all'}); the option also sets the story marker, which lets them be used before the ending
+  // (story_flag, offered only while the save's marker isn't set). What the save has already isn't a change. The names
+  // are the game's own, never translated; each cheat's buttons are drawn as D-pad arrows.
+  const DPAD = {UP: ['dpad-up', 'Up'], DOWN: ['dpad-down', 'Down'], LEFT: ['dpad-left', 'Left'], RIGHT: ['dpad-right', 'Right']};
+  // the presses in order, each an arrow in a key cap with its word for screen readers. The arrows point where the pad
+  // does, so they're never mirrored, also right to left (where the presses read from the right, like any list)
+  const dpad = buttons => `<ol class="dpad">${(buttons || []).filter(b => DPAD[b]).map(b => `<li>${ic(DPAD[b][0])}<span class="vh">${DPAD[b][1]}</span></li>`).join('')}</ol>`;
   function cheatParts(s) {
-    const C = S.comp[s.file].cheats;
+    const C = S.comp[s.file].cheats, p = draftOf(s.file).completion.cheats;
     if (!C) return '<p class="note">This part of the save can’t be read yet.</p>';
     if (C.problem) return `<div class="callout">${esc(ERR['save_' + C.problem] || ERR.save_layout_changed)}</div>`;
+    const n = C.cheats.length, all = p?.cheats === 'all', has = C.cheats.every(c => c.unlocked && c.trackerDone);
+    const act = all && !has ? '<span class="note">Will be unlocked. Save edits to apply it.</span> <button class="btn small" data-act="cheats-undo">Undo</button>'
+      : `<button class="btn" data-act="cheats-add" ${has ? 'disabled' : ''}>${has ? 'All unlocked' : `Unlock all ${n} cheats`}</button>`;
+    const flag = C.storyFlag?.set ? '' : `<div class="cheat-opt"><label class="toggle small"><input type="checkbox" role="switch" id="cheat-flag" aria-describedby="cheat-flag-help" ${p?.story_flag ? 'checked' : ''}><span class="track" aria-hidden="true"></span> Let me use them before the story ends</label>
+        <p class="help" id="cheat-flag-help">This also turns on a flag the game uses after the ending, so some menus meant for after the story may show early.</p></div>`;
+    const card = c => `<li class="cheat"><div class="cheat-top"><span class="nm" data-no-i18n>${esc(c.name)}</span>${c.unlocked ? '<span class="done-mark">Unlocked</span>' : all ? '<span class="will">Will be unlocked</span>' : ''}</div>
+      ${c.effect ? `<p class="fx">${esc(c.effect)}</p>` : ''}${dpad(c.buttons)}${c.condition ? `<p class="cond"><b>To unlock:</b> ${esc(c.condition)}</p>` : ''}</li>`;
+    return `${trialCheatParts(s, C, p)}<div class="group cheats-part"><div class="section-head"><h3>Cheat unlocks</h3>${riskTag('caution')}
+        <p>Unlocks the story cheats as if you had met each one’s condition in the game. EizoVoid tested the same edit on a PS5. ${nf.format(C.unlocked)} of ${nf.format(n)} are unlocked in this save. The game has one more, Super Jump, that can’t be unlocked here yet.</p></div>
+      <div class="cheat-acts"><div class="row">${act}</div>${flag}</div>
+      <div class="callout">Using a cheat in the game turns off trophies and saving for the rest of that session. The game warns about this when you use one. Unlocking a cheat here doesn’t use it.</div>
+      <p class="note cheat-how">To use a cheat, press up on the D-pad to take out the phone, then hold L1 and R1 and press its buttons.</p>
+      <ul class="cheat-list">${C.cheats.map(card).join('')}</ul></div>`;
+  }
+  // the story option: on its own it changes only the marker ({cheats: []}); with Unlock all it goes along. Nothing else
+  // on the page shows it, so the switch keeps its place and lights up without a new render
+  function onCheatFlag(el) {
+    const s = slotOf(S.slot);
+    if (!s) return;
+    const d = draftOf(s.file).completion, all = d.cheats?.cheats === 'all';
+    if (el.checked) d.cheats = {cheats: all ? 'all' : [], story_flag: true};
+    else if (all) d.cheats = {cheats: 'all'};
+    else delete d.cheats;
+    renderPending(); renderCounts();
+  }
+  // the cheats pick in the review list, a line for each part that changes the save (the older {trackers} pick as before)
+  function cheatReview(p, C) {
+    if (p?.candidate) return [{label: T('Cheat unlocks'), value: '', newValue: T('Candidate ID') + ' ' + p.candidate}];
+    if (p?.prepare) {
+      const entry = C?.entries?.find(e => e.key === p.prepare);
+      return [{label: T(nearGoalLabel), value: '', newValue: entry?.cheats[0]?.name || p.prepare}];
+    }
+    if (p?.trackers) return [{label: 'Cheat trackers', value: '', newValue: `${p.trackers === 'all' ? 'all' : p.trackers.length} completed`}];
+    const [unlock, flag] = cheatPick(p, C), known = !!(C && !C.problem && C.cheats?.length), n = known ? C.cheats.length : 61;
+    return [unlock && (p.cheats === 'all' ? {label: `Cheats: ${n} unlocked`, value: known ? C.unlocked : '', newValue: n} : {label: 'Cheats to unlock', value: '', newValue: p.cheats.length}),
+      flag && {label: 'Cheats usable before the ending', value: false, newValue: true}].filter(Boolean);
+  }
+
+  function trialCheatParts(s, C, p) {
     const d = draftOf(s.file).completion;
     const access = S.comp[s.file].activities2?.lines?.find(l => l.key === 'shootingranges')?.access;
     const head = `<div class="section-head"><h3>Cheat unlocks</h3>
@@ -1412,9 +1632,20 @@
         <div class="inputs">${d.hoops ? `<span class="note">Will be scored. Save edits to apply it.</span> <button class="btn small" data-act="comp-undo" data-feature="hoops">Undo</button>` : `<button class="btn small" data-act="comp-add" data-feature="hoops" data-value="all" ${h.scored >= h.total ? 'disabled' : ''}>${h.scored >= h.total ? 'All scored' : 'Score all'}</button>`}</div></div></div></div>`;
     const v = C.vehicles;
     const veh = `<div class="group"><div class="section-head"><h3>Vehicle compendium</h3><p>BASE MODEL VEHICLES on the 100% checklist: ${v.checklist.value} of ${v.checklist.of}. Adds the vehicles still needed to the compendium, cars, bikes, boats and aircraft, each counted on its own page. Emergency, military, truck, transport, industrial and off-road vehicles aren’t added yet: the save doesn’t show for certain which page counts them.</p></div>
-      <div class="fields"><div class="field"><div class="name">Discover ${v.min ? v.min.adds : v.needed} more vehicles<span class="help">Reaches ${v.min ? v.min.reaches : v.checklist.value + v.needed} of ${v.checklist.of}, from ${v.candidates} candidates.</span></div>
-        <div class="inputs">${d.vehicles ? `<span class="note">Will be discovered. Save edits to apply it.</span> <button class="btn small" data-act="comp-undo" data-feature="vehicles">Undo</button>` : `<button class="btn small" data-act="comp-add" data-feature="vehicles" data-value="min" ${!v.needed || !(v.min ? v.min.adds : v.candidates) ? 'disabled' : ''}>${!v.needed ? 'Done' : !(v.min ? v.min.adds : v.candidates) ? 'No candidates left' : 'Discover'}</button>`}</div></div></div></div>`;
+      <div class="fields"><div class="field vfield"><div class="name">Discover ${v.min ? v.min.adds : v.needed} more vehicles<span class="help">Reaches ${v.min ? v.min.reaches : v.checklist.value + v.needed} of ${v.checklist.of}, from ${v.candidates} candidates.</span></div>
+        <div class="inputs">${d.vehicles ? `<span class="note">Will be discovered. Save edits to apply it.</span> <button class="btn small" data-act="comp-undo" data-feature="vehicles">Undo</button>` : `<button class="btn small" data-act="comp-add" data-feature="vehicles" data-value="min" ${!v.needed || !(v.min ? v.min.adds : v.candidates) ? 'disabled' : ''}>${!v.needed ? 'Done' : !(v.min ? v.min.adds : v.candidates) ? 'No candidates left' : 'Discover'}</button>`}</div>
+        ${v.needed ? vehicleStrip(v) : ''}</div></div></div>`;
     return acts + hoopBox + veh;
+  }
+
+  // the vehicles the compendium could still take, as pictures (those there is a picture of); the names are the game's
+  function vehicleStrip(v) {
+    const seen = new Set(), list = [];
+    for (const p of v.pages || []) for (const c of p.candidates || []) {
+      const x = ART.vehicles[c.model];
+      if (x && !seen.has(c.model)) { seen.add(c.model); list.push(x); }
+    }
+    return list.length ? `<div class="vlist" role="region" tabindex="0" aria-label="Vehicle compendium"><ul class="vehicles">${list.map(x => `<li><img src="art/vehicles/${esc(x[1])}" width="${x[2]}" height="${x[3]}" alt="" loading="lazy" decoding="async"><span data-no-i18n>${esc(x[0])}</span></li>`).join('')}</ul></div>` : '';
   }
 
   // robberies and fencing: lines of the checklist, each marked as the game records it
@@ -1521,10 +1752,10 @@
     <div class="inputs">${ctl}</div></div>`;
   // a number cell of the World tab: what = skills | profile | relationship, who = lucia | jason (none for the relationship)
   function worldCell(o) {
-    const {what, who, label, min, max, step, value, init, was, changed, extra = ''} = o, id = `w-${what}-${who || 'both'}`;
+    const {what, who, label, min, max, step, value, init, was, changed, extra = '', bar} = o, id = `w-${what}-${who || 'both'}`;
     return `<div class="cell narrow ${changed ? 'changed' : ''}"><label for="${id}">${esc(label)}</label><span class="with-unit"><input id="${id}" type="number" min="${min}" max="${max}" step="${step}"
       value="${esc(value)}" data-world="${what}" ${who ? `data-who="${who}"` : ''} data-init="${esc(init)}" data-was="${esc(was)}">${extra}</span>
-      <span class="was">${changed ? 'was ' + esc(was) : ''}</span></div>`;
+      ${bar != null ? `<span class="capbar" aria-hidden="true"><span style="--p: ${bar}%"></span></span>` : ''}<span class="was">${changed ? 'was ' + esc(was) : ''}</span></div>`;
   }
 
   // the map's fog of war: every region Save Garage knows (fog.py)
@@ -1572,6 +1803,7 @@
 
   // Lucia and Jason: special meter, skills, levels, capacity bars, criminal profile and a vest each, then their
   // relationship (player.py, levels.py, growth.py)
+  const barPct = (v, max) => Math.max(0, Math.min(100, (Number(v) || 0) / (max || 100) * 100)).toFixed(1);
   function characterGroups(s) {
     const P = S.world[s.file].player, L = S.world[s.file].levels, G = S.world[s.file].growth, d = draftOf(s.file).world;
     if (!P) return '<div class="group"><div class="section-head"><h3>Jason and Lucia</h3></div><div class="callout">This part of the save can’t be read yet.</div></div>';
@@ -1593,11 +1825,14 @@
     // the level the game shows is the one outside the stats (levels.py); the stats copy follows it when a level is set
     const atMax = LEVELS.every(a => c.levels[a].value === c.levels[a].max && dl[a] == null);
     const cells = LEVELS.map(a => {
-      const x = c.levels[a], now = x.value + 1;
-      return worldCell({what: a, who: key, label: LEVEL_LABEL[a], min: 1, max: x.max + 1, step: 1, value: dl[a] != null ? dl[a] + 1 : now, init: now, was: String(now), changed: dl[a] != null});
+      const x = c.levels[a], now = x.value + 1, max = x.max + 1, v = dl[a] != null ? dl[a] + 1 : now, id = `w-${a}-${key}`;
+      const btn = (by, icon, text, off) => `<button type="button" id="${id}-${by > 0 ? 'up' : 'down'}" data-act="lvl-step" data-for="${id}" data-by="${by}" aria-labelledby="${id}-${by > 0 ? 'up' : 'down'} ${id}-l" ${off ? 'disabled' : ''}>${ic(icon)}<span class="vh">${text}</span></button>`;
+      return `<div class="cell lvl ${dl[a] != null ? 'changed' : ''}">${ring({label: `<span id="${id}-l">${LEVEL_LABEL[a]}</span>`, icon: LEVEL_ICON[a], level: v, max, labelFor: id, changed: dl[a] != null})}
+        <span class="stepper">${btn(-1, 'minus', 'Lower', v <= 1)}<input id="${id}" type="number" min="1" max="${max}" step="1" value="${v}" data-world="${a}" data-who="${key}" data-init="${now}" data-was="${now}"><span class="of" aria-hidden="true">/${max}</span>${btn(1, 'plus', 'Raise', v >= max)}</span>
+        <span class="was">${dl[a] != null ? 'was ' + now : ''}</span></div>`;
     }).join('');
     return worldField(name, 'experimental', `Strength goes up to level ${L.max.muscle + 1}, cardio and focus up to level ${L.max.cardio + 1}. The game keeps each level in two places, and both are changed together.`,
-      cells + `<button class="btn small" data-act="world-fill" data-what="levels" data-who="${key}" ${atMax ? 'disabled' : ''}>Max all</button>`);
+      `<div class="levels">${cells}</div><div class="world-acts"><button class="btn small" data-act="world-fill" data-what="levels" data-who="${key}" ${atMax ? 'disabled' : ''}>Max all</button></div>`);
   }
 
   // the length of the four bars: two copies in the attribute set and the points and rank in the stats, all written
@@ -1613,11 +1848,11 @@
     const cells = CAPACITIES.filter(q => c.capacities[q]).map(q => {
       const x = c.capacities[q], now = x?.value;
       return worldCell({what: q, who: key, label: CAPACITY_LABEL[q], min: 0, max: G.max, step: 1, value: dg[q] ?? now,
-        init: now, was: String(now), changed: dg[q] != null});
+        init: now, was: String(now), changed: dg[q] != null, bar: barPct(dg[q] ?? now, G.max)});
     }).join('');
     return worldField(name, 'tested', `The game keeps a capacity in four places, and all four are set together. ${G.max} is the highest value the game writes; the bars are separate from the levels above and from the special meter.`,
-      cells + `<button class="btn small" data-act="world-fill" data-what="capacities" data-who="${key}" ${atMax ? 'disabled' : ''}>Max all</button> `
-        + `<button class="btn small" data-act="world-fill" data-what="everything" data-who="${key}">Max everything</button>`);
+      `<div class="caps-bars">${cells}</div><div class="world-acts"><button class="btn small" data-act="world-fill" data-what="capacities" data-who="${key}" ${atMax ? 'disabled' : ''}>Max all</button> `
+        + `<button class="btn small" data-act="world-fill" data-what="everything" data-who="${key}">Max everything</button></div>`);
   }
 
   function characterGroup(P, c, dc, L, dl, G, dg) {
@@ -1645,7 +1880,7 @@
       || 'The armour in this save doesn’t look the way Save Garage expects, so it is left alone.';
     rows += worldField('Vest', 'experimental', vhelp, V.state !== 'can_add' ? '' : dc.vest ? pending('vest', 'Will be added.')
       : `<button class="btn small" data-act="world-fill" data-what="vest" data-who="${c.key}">Add a vest</button>`);
-    return `<div class="group"><div class="section-head"><h3>${esc(c.name)}</h3></div><div class="fields">${rows}</div></div>`;
+    return `<div class="group" id="who-${c.key}" style="--tube: var(--sg-tube-${c.key === 'jason' ? 'jason' : 'lucia'})"><div class="section-head"><h3>${person(c.key === 'jason' ? 'jason' : 'lucia', c.name)}</h3></div><div class="fields">${rows}</div></div>`;
   }
 
   function affinityLevel(r, score) {
@@ -1723,6 +1958,7 @@
       if (Object.keys(ch).length) all[who] = ch; else delete all[who];
       if (Object.keys(all).length) d.levels = all; else delete d.levels;
       mark(el.closest('.cell'), ok && !same, el);
+      syncLevel(el, ok ? v : 0);
     } else if (CAPACITIES.includes(what) && w.growth?.characters) {
       const who = el.dataset.who, x = w.growth.characters.find(c => c.key === who)?.capacities?.[what];
       if (!x) return;
@@ -1734,8 +1970,28 @@
       if (Object.keys(ch).length) all[who] = ch; else delete all[who];
       if (Object.keys(all).length) d.growth = all; else delete d.growth;
       mark(el.closest('.cell'), ok && !same, el);
+      const bar = el.closest('.cell')?.querySelector('.capbar span');
+      if (bar && ok) bar.style.setProperty('--p', barPct(v, el.max) + '%');
     }
     renderPending(); renderCounts();
+  }
+
+  // a level's ring and its Lower and Raise follow the level's input (typed or stepped); a level raised lights its new
+  // segment. level: the valid level typed, or 0
+  function syncLevel(el, level) {
+    const cell = el.closest('.cell'), r = cell?.querySelector('.ring');
+    if (!r) return;
+    const max = Number(el.max), before = Number(r.dataset.level) || 0;
+    if (level) {
+      r.dataset.level = level;
+      r.querySelector('.ring-dial').innerHTML = dial(level, max);
+      if (level > before) r.querySelectorAll(`.ring-seg:nth-of-type(${2 * level - 1}), .ring-core:nth-of-type(${2 * level})`).forEach(ignite);   // paths alternate: tube, core
+    }
+    r.classList.toggle('is-changed', cell.classList.contains('changed'));
+    const lo = $(`#${el.id}-down`), hi = $(`#${el.id}-up`), v = Number(el.value), had = document.activeElement;
+    if (lo) lo.disabled = !(v > 1);
+    if (hi) hi.disabled = !(v < max);
+    if ((had === lo && lo.disabled) || (had === hi && hi.disabled)) el.focus({preventScroll: true});   // at its bound: the keyboard stays on the level
   }
 
   // ---- save data: every section, one number or true/false at a time
@@ -1825,14 +2081,14 @@
     if (!n) return head + `<div class="crumbs">${crumbs.join(' ')}</div><div class="empty">Reading…</div>`;
     const ro = n.readOnly;
     const rows = n.items.map(x => {
-      const path = [...n.path, x.key], k = rawKey(n.section, path), dr = d[k];
+      const path = [...n.path, x.key], k = rawKey(n.section, path), dr = d[k], lid = 'sd-' + n.section + '-' + String(x.key).replace(/[^\w-]/g, '_');
       let cell;
       if (x.kind === 'object' || x.kind === 'array') cell = `<button class="btn small" data-act="sd-open" data-section="${n.section}" data-path='${esc(JSON.stringify(path))}' data-label="${esc(String(x.label))}">${x.kind === 'array' ? `Open, ${nf.format(x.count)} items` : `Open, ${nf.format(x.count)} fields`}</button>`;
       else if (ro || x.readOnly || !['int', 'float', 'bool'].includes(x.kind)) cell = `<span class="lock">${esc(x.raw)}${x.readOnly ? `, read-only: ${esc(x.readOnly)}` : ''}</span>`;
       else if (x.kind === 'bool') { const on = dr ? dr.newValue : x.raw === 'true';
-        cell = `<label class="toggle"><input type="checkbox" data-raw="1" data-section="${n.section}" data-path='${esc(JSON.stringify(path))}' data-orig="${esc(x.raw)}" data-label="${esc(String(x.label))}" ${on ? 'checked' : ''}> ${on ? 'true' : 'false'}</label>`; }
-      else cell = `<input type="number" step="any" ${x.min != null ? `min="${x.min}" max="${x.max}"` : ''} data-raw="1" data-kind="${x.kind}" data-section="${n.section}" data-path='${esc(JSON.stringify(path))}' data-orig="${esc(x.raw)}" data-label="${esc(String(x.label))}" value="${esc(dr ? String(dr.newValue) : x.raw)}">`;
-      return `<tr class="${dr ? 'changed' : ''}"><td class="key" data-no-i18n>${esc(String(x.label))}${typeof x.key === 'string' && x.label !== x.key ? `<small>${esc(x.key)}</small>` : ''}</td><td>${esc(x.kind)}</td><td>${cell}${x.means ? `<small class="means">${esc(x.means.kind)}: ${esc(x.means.text)}</small>` : ''}</td></tr>`;
+        cell = `<label class="toggle"><input type="checkbox" data-raw="1" data-section="${n.section}" data-path='${esc(JSON.stringify(path))}' data-orig="${esc(x.raw)}" data-label="${esc(String(x.label))}" ${on ? 'checked' : ''}><span class="track" aria-hidden="true"></span> ${on ? 'true' : 'false'}</label>`; }
+      else cell = `<input type="number" step="any" ${x.min != null ? `min="${x.min}" max="${x.max}"` : ''} data-raw="1" data-kind="${x.kind}" data-section="${n.section}" data-path='${esc(JSON.stringify(path))}' data-orig="${esc(x.raw)}" data-label="${esc(String(x.label))}" value="${esc(dr ? String(dr.newValue) : x.raw)}" aria-labelledby="${lid}">`;
+      return `<tr class="${dr ? 'changed' : ''}"><td class="key" data-no-i18n><span id="${lid}">${esc(String(x.label))}</span>${typeof x.key === 'string' && x.label !== x.key ? `<small>${esc(x.key)}</small>` : ''}</td><td>${esc(x.kind)}</td><td>${cell}${x.means ? `<small class="means">${esc(x.means.kind)}: ${esc(x.means.text)}</small>` : ''}</td></tr>`;
     }).join('');
     const more = n.total > n.offset + n.items.length ? `<div class="more"><button class="btn small" data-act="sd-more">Show more (${nf.format(n.total - n.offset - n.items.length)} left)</button></div>` : '';
     return head + `<div class="crumbs">${crumbs.join(' ')}</div>${ro ? `<div class="callout">Read-only: ${esc(ro)}.</div>` : n.risky ? '<div class="callout">Not recommended: this section is tied to the story or its meaning isn’t known.</div>' : ''}
@@ -1919,6 +2175,20 @@
     const s = slotOf(S.slot);
     if (!s) return;
     const file = s.file;
+    if (!SECTIONS.some(([id]) => id === S.tab) || S.tab === 'overview') {   // the overview's rings come from World, read in the background
+      if (!S.world[file] && !S.worldBusy?.[file]) {
+        (S.worldBusy ??= {})[file] = true;
+        try { S.world[file] = await api('/api/world?file=' + encodeURIComponent(file)); } catch (e) { S.world[file] = {failed: e.code || 'request_failed'}; }
+        delete S.worldBusy[file];
+        const panelEl = $('#panel');
+        if (S.slot === file && viewFor(S.state) === 'edit') {
+          if (S.tab === 'world') { S.mainKey = ''; renderMain(); }
+          else if (panelEl && S.tab === 'overview') panelEl.innerHTML = panelOverview(slotOf(file));   // only the cards: the page keeps its focus
+        }
+      }
+      renderCounts();
+      return;
+    }
     if (S.tab !== 'money' && S.tab !== 'trophies' && !S.detail[file]) {
       try { S.detail[file] = await api('/api/slot?file=' + encodeURIComponent(file)); } catch (e) { S.detail[file] = {failed: e.code || 'request_failed', featured: [], ammo: []}; }
       S.mainKey = ''; renderMain(); return;
@@ -1957,7 +2227,7 @@
     const feat = new Set((S.detail[S.slot]?.featured || []).flatMap(f => f.entries.map(e => `${e.group}:${e.row}`)));
     const stunt = S.stuntKeys[S.slot] || new Set();
     n.trophies = d.completion.awards?.ids?.length || 0;
-    n.completion = compCount(d.completion) - (n.trophies ? 1 : 0); n.world = ['time', 'fog'].filter(k => d.world?.[k] != null).length;
+    n.completion = compCount(d.completion, S.slot) - (n.trophies ? 1 : 0); n.world = ['time', 'fog'].filter(k => d.world?.[k] != null).length;
     n.personal = worldCount(Object.fromEntries(Object.entries(d.world || {}).filter(([k]) => !['time', 'fog'].includes(k) && !k.startsWith('research_')))); n.data = Object.keys(d.raw || {}).length;
     const levelKeys = new Set((S.world[S.slot]?.attributeLevels || []).map(e => e.group + ':' + e.row));
     for (const k of Object.keys(d.stats)) n[levelKeys.has(k) ? 'personal' : stunt.has(k) ? 'completion' : feat.has(k) ? 'stats' : 'all']++;
@@ -1974,8 +2244,8 @@
     const others = (st.users || []).filter(u => u.id !== String(st.user?.id || '').toLowerCase());
     if (!others.length) return '';
     const target = sendTarget(st);
-    return `<div class="panel"><h3>Send to another account on this PS5</h3>
-      <p class="detail" style="margin:6px 0 10px">The saves are signed for the account you pick, through GarlicSaves, before they go to the PS5. The account you downloaded from keeps its own saves.</p>
+    return `<div class="panel"><h2 class="h3">Send to another account on this PS5</h2>
+      <p class="detail">The saves are signed for the account you pick, through GarlicSaves, before they go to the PS5. The account you downloaded from keeps its own saves.</p>
       <div class="saves" role="group" aria-label="Send to"><button class="save" data-act="sendto" data-user="" aria-pressed="${!target}"><span class="t" data-no-i18n>${esc(st.user?.name || '')}</span></button>${others.map(u => `
         <button class="save" data-act="sendto" data-user="${esc(u.id)}" aria-pressed="${target?.id === u.id}"><span class="t" data-no-i18n>${esc(u.name)}</span></button>`).join('')}</div></div>`;
   }
@@ -2014,7 +2284,7 @@
     }
     if (!st.readyToUpload && !target) {
       return `<section class="title-card"><span class="chip">Step ${stepNo('send', st)}</span><h1>Nothing to send yet</h1><p>Save some edits first. They’ll wait here until you send them.</p></section>
-        <div class="row"><button class="btn primary" data-act="go" data-view="edit">Edit a save</button></div>${accountChoice(st)}${jobBox('restore upload')}`;
+        <div class="stack"><div class="row"><button class="btn primary" data-act="go" data-view="edit">Edit a save</button></div>${accountChoice(st)}${jobBox('restore upload')}</div>`;
     }
     return `
       <section class="title-card"><span class="chip">Step ${stepNo('send', st)}</span><h1>Send your save back</h1>
@@ -2027,16 +2297,56 @@
         <ol class="how">
           <li><strong>Optional: upload your GTA VI save to PS Plus cloud storage.</strong><span class="path">That gives you a second backup. Turn off auto-sync for GTA VI until you know the edited save works.</span></li>
           <li><strong>${target ? 'Switch the PS5 to that account and delete its GTA VI save.' : 'Delete the GTA VI save on the PS5.'}</strong><span class="path">${PS5_DELETE}, then pick Grand Theft Auto VI.</span>
-            <label class="check" style="margin-top:10px"><input type="checkbox" data-act="deleted" ${S.deleted ? 'checked' : ''}><span>I deleted the GTA VI save on my PS5</span></label></li>
+            <label class="check"><input type="checkbox" data-act="deleted" ${S.deleted ? 'checked' : ''}><span>I deleted the GTA VI save on my PS5</span></label></li>
           <li><strong>Click Send save to PS5, then start the transfer on the PS5.</strong><span class="path">${PS5_TRANSFER}, then pick “Save Garage” and choose Start Transfer.</span></li>
         </ol>
-        <div class="row"><button class="btn primary" data-act="upload" ${S.deleted && !running() ? '' : 'disabled'}>Send save to PS5</button>
-          <button class="btn danger" data-act="restore" ${running() ? 'disabled' : ''}>Undo all edits</button></div>
+        <div class="row"><button class="btn primary" data-act="upload" ${S.deleted && !running() ? '' : 'disabled'}>${ic('send', 1)}Send save to PS5</button>
+          <button class="btn danger" data-act="restore" ${running() ? 'disabled' : ''}>${ic('restore')}Undo all edits</button></div>
         ${jobBox('upload restore')}
       </div>`;
   }
 
+  // ---- Image credits: where the GTA VI artwork and the weapon and vehicle pictures come from, and the licences of the
+  // fonts and icons. The art is not covered by the GPL (see art/CREDITS.md and NOTICE)
+  const CREDIT_ART = ['place-leonida-keys-1600.webp', 'place-mount-kalaga-1600.webp', 'texture-sunset-palms-1600.webp', 'extra-vice-city-sign-1600.webp',
+    'texture-night-city-1600.webp', 'place-port-gellhorn-1600.webp', 'lucia-portrait-1200.webp', 'jason-portrait-1200.webp'];
+  const outLink = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+  function viewCredits() {
+    const pics = (kind, rows) => `<ul class="credit-list">${(rows || []).map(([name, file, page, by, pd]) => `<li><img src="art/${kind}/${esc(file)}" alt="" width="${kind === 'weapons' ? '192" height="96' : '320" height="180'}" loading="lazy" decoding="async">
+      <a href="${esc(page)}" target="_blank" rel="noopener noreferrer" data-no-i18n>${esc(name)}</a><span class="by"><span data-no-i18n>${esc(by)}</span>${pd ? ', <em>public domain</em>' : ''}</span></li>`).join('')}</ul>`;
+    return `
+      <section class="title-card"><h1>Image credits</h1>
+        <p>GTA VI artwork © Rockstar Games. Save Garage is a fan-made tool, not made, approved or endorsed by Rockstar Games or Take-Two Interactive.</p></section>
+      <div class="credits">
+        <section aria-labelledby="cr-art"><h2 id="cr-art">GTA VI artwork</h2><p>From Rockstar Games’ GTA VI website, resized.</p>
+          <ul class="src-links" data-no-i18n><li>${outLink('https://www.rockstargames.com/VI/media/artwork-wallpapers', 'rockstargames.com/VI/media/artwork-wallpapers')}</li>
+            <li>${outLink('https://www.rockstargames.com/VI/media/screenshots', 'rockstargames.com/VI/media/screenshots')}</li></ul>
+          <ul class="thumbs">${CREDIT_ART.map(f => `<li><img${f.includes('portrait') ? ' class="tall"' : ''} src="art/${f}" alt="" width="${f.includes('portrait') ? '900" height="1200' : '1600" height="900'}" loading="lazy" decoding="async"></li>`).join('')}</ul></section>
+        <section aria-labelledby="cr-pics"><h2 id="cr-pics">Weapons and vehicles</h2>
+          <p>Pictures from GTA Wiki (gta.wiki), resized. They show GTA VI and are used as fair use: the wiki’s CC BY-NC-SA 3.0 licence covers its text, not these pictures. Each one links to its file page on the wiki and names who uploaded it.</p>
+          <h3>Weapons</h3>${pics('weapons', ART.credits.weapons)}
+          <h3>Vehicles</h3>${pics('vehicles', ART.credits.vehicles)}</section>
+        <section aria-labelledby="cr-type"><h2 id="cr-type">Fonts and icons</h2>
+          <p>Archivo and Onest, SIL Open Font License 1.1. Icons from Lucide, ISC licence, and the GitHub mark from Simple Icons, CC0. The wordmark, the app icon and the gun and ammo icons were drawn for Save Garage.</p>
+          <ul class="src-links" data-no-i18n><li>${outLink('fonts/Archivo-OFL.txt', 'Archivo-OFL.txt')}</li><li>${outLink('fonts/Onest-OFL.txt', 'Onest-OFL.txt')}</li><li>${outLink('icons-LICENSE.txt', 'icons-LICENSE.txt')}</li></ul></section>
+        <div class="row"><button class="btn primary" data-act="go" data-view="back">Continue${ic('arrow-right', 1)}</button></div>
+      </div>`;
+  }
+
   const changeLabel = c => c.label || ({bank: 'Bank account', savings: 'Family Savings', cash: 'Cash'})[c.kind] || c.kind;
+  // a saved save's changes (slot.changes) as the Send back step lists them: the engine names each cheat it unlocked
+  // ("Cheat unlocked: Drunk", docs/API.md), up to 61 lines, so those are one line with their count
+  const CHEAT_LINES = [['Cheat unlocked: ', 'Cheats unlocked'], ['Cheat tracker completed: ', 'Cheat trackers completed']];
+  function sentChanges(list) {
+    const out = [], group = {};
+    for (const c of list || []) {
+      const name = CHEAT_LINES.find(([pre]) => String(c.label || '').startsWith(pre))?.[1];
+      if (!name) out.push(c);
+      else if (group[name]) { group[name].count += c.count || 1; group[name].label = name; }
+      else out.push(group[name] = {...c, count: c.count || 1});
+    }
+    return out;
+  }
   const fmtChange = v => typeof v === 'boolean' ? (v ? 'yes' : 'no') : typeof v === 'number' ? (Number.isInteger(v) ? nf.format(v) : nf2.format(v)) : String(v);
 
   // ------------------------------------------------------------ job box
@@ -2145,10 +2455,11 @@
           html = `<div class="job"><div class="stage">${esc(stage)}</div>
             ${job.stage === 'key_rate_wait' && job.wait != null ? `<div class="detail">Trying again in ${esc(job.wait)} s</div>` : ''}
             ${jobProgress(job)}
+            ${stageList(job)}
             ${job.needPower ? `<div class="power"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M15 12a16 16 0 1 0 18 0"/><line x1="24" y1="5" x2="24" y2="22"/></svg>
               <div><strong>Hold the PS5 power button for about one second</strong>Then let go. The PS5 beeps and restarts into transfer mode. Holding it longer turns the PS5 off. You have about 5 minutes.</div></div>` : ''}
             ${job.stage === 'choose_account' && job.accounts ? `<div class="accounts"><strong>Which account’s save do you want to edit?</strong>
-              <div class="row">${job.accounts.map(a => `<button class="btn primary" data-act="choose-account" data-owner="${esc(a.id)}">${esc(a.name)}</button>`).join('')}</div>
+              <div class="row">${job.accounts.map(a => `<button class="btn primary" data-act="choose-account" data-owner="${esc(a.id)}">${ic('user')}<span data-no-i18n>${esc(a.name)}</span></button>`).join('')}</div>
               <div class="detail">These accounts each have a GTA VI save on this PS5.</div></div>` : ''}
             ${uploadNetworkHelp(job.hint)}
             ${job.hint === 'upload_no_files_yet' ? '<div class="callout" role="status"><strong>The PS5 ended the transfer session before the first save file finished.</strong><div>If the PS5 shows transfer progress, let it finish. Otherwise, open Data Transfer again on the receiving account, select Save Garage, then select User Data and start the transfer.</div></div>' : ''}
@@ -2184,25 +2495,34 @@
   }
 
   const logBlock = job => (job.log || []).length ? `<details class="log"><summary>Show details</summary><pre>${esc(job.log.map(l => T(l.m)).join('\n'))}</pre></details>` : '';
+  const STAGES = {pair: ['pair_waiting_console', 'pair_reading', 'paired'], download: ['connecting', 'need_power', 'reading_list', 'downloading', 'decrypting', 'ready'],
+    patch: ['patching', 'encrypting', 'importing', 'ready_to_upload'], upload: ['preparing', 'waiting_console', 'console_connected', 'transferring', 'uploaded']};
+  const STAGE_AT = {key_retry: 'connecting', key_rate_wait: 'connecting', choose_account: 'reading_list', resigning: 'preparing', resign_check: 'preparing'};
+  function stageList(job) {
+    const list = STAGES[job.kind], at = list ? list.indexOf(STAGE_AT[job.stage] || job.stage) : -1;
+    if (at < 0) return '';
+    return `<ol class="stages">${list.map((k, i) => `<li${i < at ? ' class="done"' : i === at ? ' aria-current="step"' : ''}>${esc(STAGE[k])}</li>`).join('')}</ol>`;
+  }
+
 
   // ------------------------------------------------------------ pending bar
   // ---- copying one save's edits to others (issue #27): the server matches each edit to the same thing in each save
   const otherSlots = (st, s) => (st.slots || []).filter(x => x.file !== s.file);
-  const dirtySlots = st => (st.slots || []).filter(x => S.drafts[x.file] && dirty(x) && editCount(draftOf(x.file)));
-  const copyButton = st => (st.slots || []).length > 1 ? ` <button class="btn small" data-act="copy-open">Copy to other saves</button>` : '';
+  const dirtySlots = st => (st.slots || []).filter(x => S.drafts[x.file] && dirty(x) && editCount(draftOf(x.file), x.file));
+  const copyButton = st => (st.slots || []).length > 1 ? ` <button class="btn" data-act="copy-open" aria-expanded="${S.copyOpen}">${ic('copy')}Copy to other saves</button>` : '';
   // one job for every save with edits not saved yet; on a save already saved it names the others
   function saveAllButton(st, busy) {
     const list = dirtySlots(st), k = list.length, here = list.some(x => x.file === S.slot), others = k - (here ? 1 : 0);
     const text = here ? (k > 1 ? `Save edits to all ${k} saves` : '') : others === 1 ? 'Save edits to the other save' : others > 1 ? `Save edits to the other ${others} saves` : '';
-    return text ? ` <button class="btn primary" data-act="save-all" ${busy ? 'disabled' : ''}>${busy && !here && st.job.kind === 'patch' ? 'Saving…' : text}</button>` : '';
+    return text ? ` <button class="btn" data-act="save-all" ${busy ? 'disabled' : ''}>${busy && !here && st.job.kind === 'patch' ? 'Saving…' : text}</button>` : '';
   }
   function copyPanel(st, s) {
     const rows = otherSlots(st, s).map(x => `<label class="copy-to"><input type="checkbox" data-copy-to="${esc(x.file)}" ${S.copyTo[x.file] ? 'checked' : ''}>
         <span class="k">${label(x)}</span> <span data-no-i18n>${esc(missionName(x))}</span></label>`).join('');
     return `<div class="copy-panel"><p><strong>Copy this save’s edits to:</strong> Each edit goes to the same thing in the other save: the bank, an ammo type, a stat or a World setting. Anything a save doesn’t have is left out.</p>
       <div class="copy-list">${rows}</div>
-      <div class="row"><button class="btn small" data-act="copy-all">Pick all</button><button class="btn small" data-act="copy-cancel">Cancel</button>
-        <button class="btn primary" data-act="copy-run" ${S.copyBusy ? 'disabled' : ''}>${S.copyBusy ? 'Copying…' : 'Copy edits'}</button></div></div>`;
+      <div class="row"><button class="btn small" data-act="copy-all">Pick all</button><button class="btn small quiet" data-act="copy-cancel">Cancel</button>
+        <button class="btn" data-act="copy-run" ${S.copyBusy ? 'disabled aria-busy="true"' : ''}>${ic(S.copyBusy ? 'spinner' : 'copy')}${S.copyBusy ? 'Copying…' : 'Copy edits'}</button></div></div>`;
   }
   // the copied edits join what that save already has; the same field takes the copied value
   function mergeDraft(file, e) {
@@ -2233,14 +2553,14 @@
   function renderPending() {
     const st = S.state;
     const s = slotOf(S.slot);
-    if (!st || viewFor(st) !== 'edit' || !s) { pendingEl.hidden = true; return; }
+    if (!st || viewFor(st) !== 'edit' || !s) { hideBar(false); return; }
     const d = draftOf(s.file);
-    const n = editCount(d);
+    const n = editCount(d, s.file);
     const isDirty = dirty(s);
     const busy = running();
     const job = st.job || {};
     const showPatch = job.kind === 'patch' && (busy || job.status === 'error');
-    if (!n && !s.modified && !showPatch) { pendingEl.hidden = true; return; }
+    if (!n && !s.modified && !showPatch) { hideBar(true); return; }
     const w = d.world || {}, now = S.world[s.file], P = now?.player, F = now?.fog;
     const who = k => P?.characters?.find(x => x.key === k);
     const worldList = [w.time && {label: 'Time of day', value: now ? `${two(now.clock.hour)}:${two(now.clock.minute)}` : '', newValue: `${two(w.time.hour)}:${two(w.time.minute)}`},
@@ -2283,7 +2603,7 @@
       cp.hoops && {label: 'Basketball hoops: all', value: '', newValue: 'scored'},
       cp.vehicles && {label: 'Vehicle compendium: up to 200 base models', value: '', newValue: 'discovered'},
       cp.collectibles && {label: 'Collectibles: ' + cp.collectibles.categories.join(', '), value: '', newValue: 'found'},
-      cp.cheats && {label: T('Cheat unlocks'), value: '', newValue: cp.cheats.candidate ? T('Candidate ID') + ' ' + cp.cheats.candidate : cp.cheats.prepare ? T(nearGoalLabel) + ' · ' + (S.comp[s.file]?.cheats?.entries.find(e => e.key === cp.cheats.prepare)?.cheats[0]?.name || cp.cheats.prepare) : T('Completed trackers')}].filter(Boolean);
+      ...cheatReview(cp.cheats, S.comp[s.file]?.cheats)].filter(Boolean);
     const gunList = Object.entries(d.guns || {}).filter(([, v]) => (v || []).length)
       .map(([k, v]) => ({label: `Guns added (${k === 'lucia' ? 'Lucia' : 'Jason'})`, value: '', newValue: v.length}));
     const statList = Object.values(d.stats).map(change => {
@@ -2308,8 +2628,26 @@
       ? `<div style="flex-basis:100%">${job.status === 'error' ? `<span class="risk danger">${esc(ERR[job.error?.code] || ERR.internal)}</span>${signinFix(job.error?.code, 'patch')}` : `<span class="risk caution">${esc(STAGE[job.stage] || job.stage)}</span>${job.slotCount > 1 && job.slotIndex ? ` <small>Save ${job.slotIndex} of ${job.slotCount}</small>` : ''}`}${serviceQueue(job)}</div>` : '';
     const full = html + jobLine + (S.copyOpen ? copyPanel(st, s) : '') + review;
     if (pendingEl.dataset.html !== full) { pendingEl.innerHTML = full; pendingEl.dataset.html = full; }
+    const rising = pendingEl.hidden || pendingEl.classList.contains('is-leaving');
+    pendingEl.classList.remove('is-leaving');
     pendingEl.hidden = false;
+    if (rising && motionOK()) { pendingEl.classList.remove('is-rising'); void pendingEl.offsetWidth; pendingEl.classList.add('is-rising'); }   // the bar rises with the first change
+    barHeight();
   }
+
+  // the bar leaves when everything is saved or discarded (animated), or at once when the Edit step is left
+  function hideBar(animate) {
+    if (pendingEl.hidden) return;
+    if (!animate || !motionOK()) { pendingEl.hidden = true; pendingEl.classList.remove('is-leaving'); barHeight(); return; }
+    if (pendingEl.classList.contains('is-leaving')) return;
+    pendingEl.classList.add('is-leaving');
+    const done = () => { if (!pendingEl.classList.contains('is-leaving')) return; pendingEl.hidden = true; pendingEl.classList.remove('is-leaving'); barHeight(); };
+    pendingEl.addEventListener('animationend', done, {once: true});
+    setTimeout(done, 400);
+  }
+  // the page keeps room for the bar, and toasts sit above it
+  const barHeight = () => document.documentElement.style.setProperty('--bar-h', pendingEl.hidden ? '0px' : pendingEl.offsetHeight + 'px');
+  new ResizeObserver(barHeight).observe(pendingEl);
 
   // ------------------------------------------------------------ input handling
   function onEdit(el) {
@@ -2346,8 +2684,17 @@
     }
     mark(cellEl, !same, el);
     if (kind === 'stat') updateTotal(el);
+    if (kind === 'money') { const f = $(`[data-face="${key}"]`); if (f) f.textContent = '$' + nf.format(same ? orig : newValue); }   // the bank card shows the new balance
     renderPending();
     renderCounts();
+  }
+
+  // a money amount that jumps (Max) rolls from the old value to the new one; typing never animates
+  function roll(el, from, to) {
+    if (!motionOK() || from === to) return;
+    const t0 = performance.now(), dur = 420, ease = t => 1 - Math.pow(1 - t, 3);
+    const tick = now => { const t = Math.min(1, (now - t0) / dur); el.textContent = '$' + nf.format(Math.round(from + (to - from) * ease(t))); if (t < 1) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
   }
 
   function mark(cellEl, changed, el) {
@@ -2390,7 +2737,13 @@
     }
     if (b.tagName === 'A') return;
     e.preventDefault();
-    if (a === 'go') { S.localError = null; S.manualView = b.dataset.view; if (b.dataset.view !== 'signin') S.signinFor = null; S.mainKey = ''; renderRoute(); renderMain(); renderSigninLeft(); renderJob(); renderPending(); main.focus(); return; }
+    if (a === 'go') {
+      if (b.dataset.view === 'credits' && S.manualView !== 'credits') S.beforeCredits = S.manualView;
+      S.localError = null; S.manualView = b.dataset.view === 'back' ? S.beforeCredits || null : b.dataset.view; if (b.dataset.view !== 'signin') S.signinFor = null; S.mainKey = '';
+      renderRoute(); renderMain(); renderSigninLeft(); renderJob(); renderPending();
+      const top = !!b.closest('.foot') || b.dataset.view === 'back';   // Image credits and back: from the bottom of the page to the top
+      if (top) window.scrollTo({top: 0}); main.focus({preventScroll: !top}); return;
+    }
     if (a === 'discover') {
       S.searching = true; S.consoles = null; renderMain();
       act('/api/discover', {}, out => { S.consoles = out.consoles || []; }).finally(() => { S.searching = false; S.mainKey = ''; renderMain(); renderJob(); });
@@ -2456,7 +2809,7 @@
     }
     if (a === 'update-restart') {               // Save Garage starts again and installs the update; refused while a task runs
       if (running()) return;
-      const unsaved = (S.state?.slots || []).some(x => editCount(draftOf(x.file)) && dirty(x));
+      const unsaved = (S.state?.slots || []).some(x => editCount(draftOf(x.file), x.file) && dirty(x));
       if (unsaved && !confirm(T('Restart Save Garage now? Edits you haven’t saved here are lost.'))) return;
       const from = S.state?.version, host = S.state?.console?.host || null;
       api('/api/update/restart', {}).then(() => { S.restarting = {from, host, down: false, at: Date.now()}; renderUpdate(); renderStatus(); })
@@ -2479,7 +2832,23 @@
     }
     if (a === 'slot') { S.slot = b.dataset.file; S.reviewOpen = false; S.copyOpen = false; S.copyTo = {}; S.mainKey = ''; renderMain(); renderPending(); return; }
     if (a === 'sendto') { S.sendTo = b.dataset.user || null; S.mainKey = ''; renderMain(); return; }
-    if (a === 'tab') { S.tab = b.dataset.tab; S.mainKey = ''; renderMain(); return; }
+    if (a === 'tab') {                         // a section, from its round button or from a card on the overview
+      const was = S.tab;
+      S.tab = b.dataset.tab;
+      if (b.dataset.who) S.scrollTo = 'who-' + b.dataset.who;
+      S.refocus = b.classList.contains('round') && document.activeElement === b;
+      S.mainKey = ''; renderMain();
+      if (was !== S.tab) ignite($(`.round[data-tab="${S.tab}"]`));
+      return;
+    }
+    if (a === 'lvl-step') {                    // Lower and Raise: step the level's own input, as typing would
+      const input = document.getElementById(b.dataset.for);
+      if (!input) return;
+      const v = Number(input.value), from = Number.isInteger(v) && input.getAttribute('aria-invalid') !== 'true' ? v : Number(input.dataset.init);
+      input.value = Math.min(Number(input.max), Math.max(Number(input.min), from + Number(b.dataset.by)));
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      return;
+    }
     if (a === 'unstick') {      // move bank money out of the Savings boxes an older version used: same or lower total, saved explicitly
       const s = slotOf(S.slot), d = draftOf(s.file);
       const key = `${b.dataset.inv}:${b.dataset.idx}`, fix = (slotOf(S.slot)?.items || []).some(x => `${x.inv}:${x.idx}` === key && x.foreignBoxes > 0);
@@ -2519,7 +2888,9 @@
     }
     if (a === 'fill') {
       const input = b.parentElement.querySelector('input[type="number"]');
+      const face = input && $(`[data-face="${input.dataset.key}"]`), from = face ? Number(face.textContent.replace(/[^0-9]/g, '')) : null;
       if (input) { input.value = b.dataset.to; onEdit(input); }
+      if (face && from != null) roll(face, from, Number(b.dataset.to));   // Max: the balance rolls up on the card
       return;
     }
     if (a === 'cheat-prepare' || a === 'cheat-catalog') {
@@ -2637,6 +3008,15 @@
         } else delete d[feat];
       }
       S.mainKey = ''; renderMain(); renderPending(); renderCounts();
+      return;
+    }
+    if (a === 'cheats-add' || a === 'cheats-undo') {   // all the cheats; the story option stays as it is
+      const d = draftOf(S.slot).completion, flag = !!d.cheats?.story_flag;
+      if (a === 'cheats-add') d.cheats = flag ? {cheats: 'all', story_flag: true} : {cheats: 'all'};
+      else if (flag) d.cheats = {cheats: [], story_flag: true};
+      else delete d.cheats;
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts();
+      $(`[data-act="${a === 'cheats-add' ? 'cheats-undo' : 'cheats-add'}"]`)?.focus({preventScroll: true});   // the keyboard stays on the pick
       return;
     }
     if (a === 'guns-all' || a === 'guns-none') {
@@ -2784,7 +3164,7 @@
       if ($('#w-relationship-both[aria-invalid="true"]')) return;
       const s = slotOf(S.slot);
       const d = draftList(draftOf(s.file));
-      const none = !d.money.length && !d.ammo.length && !d.stats.length && !Object.keys(d.world).length && !d.raw.length && !compCount(d.completion) && !gunCount(d.guns);
+      const none = !d.money.length && !d.ammo.length && !d.stats.length && !Object.keys(d.world).length && !d.raw.length && !compCount(d.completion, s.file) && !gunCount(d.guns);
       if (none && !s.modified) return;
       if (none) {
         if (confirm(T('You removed every edit for this save. Put its original back instead?'))) act('/api/restore', {selectionId: S.state.selectionId}, () => { S.drafts = {}; });
@@ -2800,6 +3180,29 @@
   });
 
   $('#passed').addEventListener('click', () => { $('#passed').hidden = true; });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('#passed').hidden) { $('#passed').hidden = true; return; }   // "Edits saved" closes on Escape too
+    // the section buttons are tabs: the arrow keys, Home and End move between them, Enter or Space opens one
+    const t = e.target.closest?.('.round[role="tab"]');
+    if (!t || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    const tabs = $$('.round[role="tab"]'), i = tabs.indexOf(t), back = (e.key === 'ArrowLeft') !== (document.documentElement.dir === 'rtl');
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (back ? -1 : 1) + tabs.length) % tabs.length;
+    e.preventDefault(); tabs[next].focus();
+  });
+  // pointer light: the bank card's sheen and the masthead's art follow a mouse (not touch, not under reduced motion)
+  document.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'mouse' || !motionOK()) return;
+    const card = e.target.closest?.('[data-sheen]');
+    if (card) { const r = card.getBoundingClientRect(); card.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 100).toFixed(1) + '%'); card.style.setProperty('--my', ((e.clientY - r.top) / r.height * 100).toFixed(1) + '%'); }
+  });
+  (() => {
+    const mast = $('#mast');
+    let to = 0, x = 0, raf = 0;
+    const step = () => { x += (to - x) * .12; mast.style.setProperty('--drift', x.toFixed(2) + 'px'); raf = Math.abs(to - x) > .05 ? requestAnimationFrame(step) : 0; };
+    const aim = v => { to = v; if (!raf) raf = requestAnimationFrame(step); };
+    mast.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse' || !motionOK()) return; const r = mast.getBoundingClientRect(); aim((.5 - (e.clientX - r.left) / r.width) * 16); });
+    mast.addEventListener('pointerleave', () => aim(0));
+  })();
   $('#quit').addEventListener('click', () => {
     if (!confirm(T('Quit Save Garage? Edits you haven\u2019t saved here are lost.'))) return;
     api('/api/quit', {}).then(() => { document.body.innerHTML = '<main id="main"><section class="title-card"><h1>Save Garage has closed</h1><p>You can close this tab.</p></section></main>'; })
@@ -2809,6 +3212,7 @@
   document.addEventListener('change', e => {
     const el = e.target;
     if (el.dataset && el.dataset.copyTo !== undefined) { S.copyTo[el.dataset.copyTo] = el.checked; }
+    if (el.checked && el.nextElementSibling?.classList.contains('track')) ignite(el.nextElementSibling);   // a switch lights up when turned on
   });
 
   document.addEventListener('input', e => {
@@ -2863,6 +3267,7 @@
     }
     if (el.hasAttribute('data-map-reference')) { importMapReference(S.slot, el.files[0]); el.value = ''; return; }
     if (el.dataset.gun && el.type === 'checkbox') onGun(el);
+    if (el.id === 'cheat-flag') onCheatFlag(el);
     if (el.dataset.stacks && el.type === 'checkbox') onStacks(el);
     if (el.dataset.edit && el.type === 'checkbox') onEdit(el);
     if (el.dataset.raw && el.type === 'checkbox') onRaw(el);
@@ -2882,7 +3287,7 @@
   });
 
   window.addEventListener('beforeunload', e => {
-    const s = S.state?.slots?.find(x => editCount(draftOf(x.file)) && dirty(x));
+    const s = S.state?.slots?.find(x => editCount(draftOf(x.file), x.file) && dirty(x));
     if (s) { e.preventDefault(); e.returnValue = ''; }
   });
 

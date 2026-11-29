@@ -6,8 +6,20 @@ Save Garage is free software: you can redistribute it and/or modify it under the
 License version 3 (see LICENSE), together with the additional terms below. It comes with no warranty.
 
 Save Garage includes work by others under the same licence: gta6-save-editor by CoreyLyu76, which Save Garage started
-from (the local service, the money editor and the GarlicSaves client), and GarlicTransfer by earthonion (the PS5 Data
-Transfer code in vendor/poc and the GarlicSaves sign-in flow). See CREDITS.md. Their copyright stays with them.
+from (the local service, the money editor and the GarlicSaves client), GarlicTransfer by earthonion (the PS5 Data
+Transfer code in vendor/poc and the GarlicSaves sign-in flow), and GTA-VI-61-CheatCodes-Unlocker (formerly
+GTA-VI-Early-Cheats) by EizoVoid (the cheat mapping in engine/cheatdata.py). See CREDITS.md. Their copyright stays
+with them.
+
+
+ARTWORK, IMAGES, FONTS AND ICONS (not covered by the GPL)
+
+The GTA VI artwork in ui/art, assets/banner-art.jpg and the README banner (assets/banner.png), the screenshots in
+assets/screens, and the weapon and vehicle pictures in ui/art/weapons and ui/art/vehicles show Grand Theft Auto VI and
+are (c) Rockstar Games / Take-Two Interactive. They are used in a fan-made tool and are not covered by the
+GPL; ui/art/CREDITS.md credits each one. Save Garage is not made, approved or endorsed by Rockstar Games or Take-Two
+Interactive. The fonts in ui/fonts (Archivo and Onest) are under the SIL Open Font License 1.1, and the icons come from
+Lucide under the ISC licence (ui/icons-LICENSE.txt).
 
 
 ADDITIONAL TERMS (GNU General Public License version 3, section 7)
