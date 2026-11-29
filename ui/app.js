@@ -522,12 +522,19 @@
       const backups = history.sessions || history.backups || [];
       const files = library.files || [];
       const multipleDevices = new Set(backups.filter(id => id.includes('/')).map(id => id.split('/')[0])).size > 1;
-      const date = id => esc(backupDate(id) + (multipleDevices ? ' · ' + id.split('/')[0].slice(-4) : ''));
-      const backup = (id, latest) => `<button class="btn backup-card" data-act="choose-backup" data-sent="${history.sent?.includes(id) || false}" data-older="${!latest}" data-id="${esc(id)}">
-        ${latest ? esc(T(st.console ? 'Continue from latest download' : 'Open latest downloaded backup')) + ' · ' : ''}${date(id)} ${history.sent?.includes(id) ? esc(T('Previously sent')) : ''}</button>`;
+      const backup = (id, latest) => {
+        const sent = history.sent?.includes(id) || false;
+        const date = backupDate(id);
+        const title = latest ? T(st.console ? 'Continue from latest download' : 'Open latest downloaded backup') : '';
+        return `<button class="btn backup-card" data-act="choose-backup" data-sent="${sent}" data-older="${!latest}" data-id="${esc(id)}">
+          <span class="backup-caption">${title ? `<strong>${esc(title)}</strong>` : ''}
+            <time datetime="${esc(date.replace(' ', 'T'))}">${esc(date)}</time>
+            ${multipleDevices ? `<small>PS5 · ${esc(id.split('/')[0].slice(-4))}</small>` : ''}
+            ${sent ? `<small>${esc(T('Previously sent'))}</small>` : ''}</span>${ic('chevron-right', 1)}</button>`;
+      };
       const edit = f => `<button class="btn" data-act="saved-edit" data-id="${esc(f.id)}">${esc(slotLabel(f.name))} · ${esc(new Date(f.modified * 1000).toLocaleString())}</button>`;
       box.innerHTML = (backups.length ? backup(backups[0], true) : '') +
-        (backups.length > 1 ? `<details><summary>${esc(T('Earlier downloads'))}</summary><div class="row">${backups.slice(1).map(id => backup(id, false)).join('')}</div></details>` : '') +
+        (backups.length > 1 ? `<details><summary>${esc(T('Earlier downloads'))}</summary><div class="backup-list">${backups.slice(1).map(id => backup(id, false)).join('')}</div></details>` : '') +
         (files.length ? `<details ${backups.length ? '' : 'open'}><summary>${esc(T('Saved local edits'))}</summary><div class="row">${files.map(edit).join('')}</div></details>` : '') +
         (!files.length && !backups.length ? `<p class="note">${esc(T('No saves here yet. Download from your PS5 or import a backup below.'))}</p>` : '') +
         '<div data-backup-slots aria-live="polite"></div>';
@@ -2353,7 +2360,7 @@
     const total = Math.max(st.fileCount || 0, all.length);
     const allList = all.length ? `<div class="panel"><h3>Files in this transfer</h3>
       <p class="detail" style="margin:6px 0 10px">Slots marked for deletion will be omitted. The original backups stay on this computer.</p>
-      <ul class="review" style="max-height:none;margin-top:8px">${all.map(x => `<li><span>${esc(label(x))}: ${esc(missionName(x))}</span><span>${x.excluded ? T('Marked for deletion') : x.recovered ? T('Recovered story progress') : x.modified ? 'edited' : 'unchanged'}</span></li>`).join('')}${total > all.length ? `<li><span>${total - all.length} other file${total - all.length > 1 ? 's' : ''}</span><span>unchanged</span></li>` : ''}</ul></div>` : '';
+      <ul class="review" style="max-height:none;margin-top:8px">${all.map(x => `<li><span>${esc(T(label(x)))}: ${esc(missionName(x))}</span><span>${x.excluded ? T('Marked for deletion') : x.recovered ? T('Recovered story progress') : x.modified ? esc(T('edited')) : esc(T('unchanged'))}</span></li>`).join('')}${total > all.length ? `<li><span>${esc(T(`${total - all.length} other file${total - all.length > 1 ? 's' : ''}`))}</span><span>${esc(T('unchanged'))}</span></li>` : ''}</ul></div>` : '';
     if (st.backupReady === false) return `<section class="title-card"><h1>Send your save back</h1><p>${esc(T(ERR.incomplete_backup))}</p><button class="btn" data-act="go" data-view="download">Download save</button></section>`;
     if (done) {
       return `<section class="title-card"><span class="chip">Done</span><h1>Your save is back on the PS5</h1>

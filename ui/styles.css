@@ -892,4 +892,15 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
 .local-picker { min-width: 0; max-width: 100%; }
 .local-picker .row { flex-wrap: wrap; }
 .local-picker .btn { max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.local-picker .backup-card { display: inline-flex; text-align: start; padding: .7rem 1rem; border-radius: .65rem; }
+.local-picker [data-local-recent]:not(:empty) { margin-top: .65rem; }
+.local-picker .backup-list { display: grid; gap: .5rem; margin-top: .5rem; }
+.local-picker .backup-card {
+  display: flex; justify-content: space-between; align-items: center; gap: .75rem;
+  width: 100%; padding: .7rem 1rem; text-align: start; border-radius: var(--sg-radius-md);
+  background: var(--sg-surface-2);
+}
+.local-picker .backup-card:hover { background: var(--sg-surface-3); }
+.backup-caption { display: grid; gap: .2rem; min-width: 0; }
+.backup-caption time { font-variant-numeric: tabular-nums; }
+.backup-caption strong + time, .backup-caption small { font-size: var(--sg-text-small); color: var(--sg-text-2); }
+.local-picker .backup-card svg { flex-shrink: 0; }
