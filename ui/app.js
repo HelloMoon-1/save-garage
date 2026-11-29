@@ -769,7 +769,7 @@
           <li><strong>When this page asks, hold the PS5 power button for about one second, then let go. It beeps after you let go.</strong></li>
         </ol>
         <div class="row">${S.state.resumeDownload && !running() ? '<button class="btn primary" data-act="resume-download">Continue decrypting the downloaded files</button>' : ''}
-          <button class="btn ${S.state.resumeDownload ? '' : 'primary'}" data-act="download" ${running() ? 'disabled' : ''}>Download save</button></div><label><input type="checkbox" data-reuse-download>Reuse an earlier download if its timestamp and size match (may miss newer progress)</label>
+          <button class="btn ${S.state.resumeDownload ? '' : 'primary'}" data-act="download" ${running() ? 'disabled' : ''}>Download save</button></div><label class="toggle small"><input type="checkbox" role="switch" data-reuse-download aria-describedby="reuse-help"><span class="track" aria-hidden="true"></span>Reuse a matching download from this computer</label><p class="help" id="reuse-help">If you sent saves from another computer or data folder, keep this off. The PS5 can keep the same date and size after a transfer, so an older copy could replace your newer progress.</p>
         ${jobBox('download')}
       </div>`;
   }
@@ -827,7 +827,7 @@
       <div class="saves" role="group" aria-label="Choose a save">${sortedSlots(st).map(x => `
         <button class="save" data-act="slot" data-file="${esc(x.file)}" aria-pressed="${x.file === s.file}">
           <span class="k">${label(x)}</span><span class="t" data-no-i18n>${esc(missionName(x))}</span><small>${saveTime(x) || '<span>Save time unavailable</span>'}</small>${x.excluded ? '<span class="m">Marked for deletion</span>' : x.recovered ? '<span class="m">Recovered story progress</span>' : x.modified ? '<span class="m">Edited</span>' : ''}</button>`).join('')}</div>
-      ${st.reuseSummary ? `<p><span>${esc(T(st.reuseSummary.localGroup ? 'Reused the verified local download' : 'Received save images from the PS5'))}</span> ${esc((st.reuseSummary.sourceDate || '').replace(/^(....)(..)(..)-(..)(..)(..)$/, '$1-$2-$3 $4:$5:$6'))} · <span>Decrypted slots reused</span> ${st.reuseSummary.decrypted} / ${st.reuseSummary.total}</p>` : ''}
+      ${st.reuseSummary?.localGroup ? `<p><span>${esc(T('Reused the verified local download'))}</span> ${esc((st.reuseSummary.sourceDate || '').replace(/^(....)(..)(..)-(..)(..)(..)$/, '$1-$2-$3 $4:$5:$6'))} · <span>Decrypted slots reused</span> ${st.reuseSummary.decrypted} / ${st.reuseSummary.total}</p>` : ''}
       ${snapshotNote(st)}
       ${st.localEdit ? `<section class="panel"><h3>Local decrypted file</h3><p>Save edits here, then export the file or choose a PS5 destination slot.</p>
         <div class="row"><button class="btn" data-act="local-export">Export decrypted file</button><button class="btn primary" data-act="local-return">Prepare to send to PS5</button><button class="link" data-act="local-close">Close local file</button></div></section>` : `
@@ -2780,8 +2780,8 @@
 
   const logBlock = job => (job.log || []).length ? `<details class="log"><summary>Show details</summary><pre tabindex="0">${esc(job.log.map(l => T(l.m)).join('\n'))}</pre></details>` : '';
   const STAGES = {pair: ['pair_waiting_console', 'pair_reading', 'paired'], download: ['connecting', 'need_power', 'reading_list', 'downloading', 'decrypting', 'ready'],
-    patch: ['patching', 'encrypting', 'importing', 'ready_to_upload'], upload: ['preparing', 'waiting_console', 'console_connected', 'transferring', 'waiting_receipts', 'uploaded']};
-  const STAGE_AT = {key_retry: 'connecting', key_rate_wait: 'connecting', choose_account: 'reading_list', resigning: 'preparing', resign_check: 'preparing'};
+    patch: ['patching', 'encrypting', 'importing', 'ready_to_upload'], upload: ['preparing', 'waiting_console', 'console_connected', 'transferring', 'uploaded']};
+  const STAGE_AT = {waiting_receipts: 'transferring', key_retry: 'connecting', key_rate_wait: 'connecting', choose_account: 'reading_list', resigning: 'preparing', resign_check: 'preparing'};
   function stageList(job) {
     const list = STAGES[job.kind], at = list ? list.indexOf(STAGE_AT[job.stage] || job.stage) : -1;
     if (at < 0) return '';

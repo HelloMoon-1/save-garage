@@ -29,7 +29,7 @@ else:
 DATA = APP_SUPPORT / 'MoonSlot' if DESKTOP else ROOT / 'data'
 # GarlicTransfer (Electron) user-data folder, used to reuse a pairing it already made.
 GT_DIR = Path.home() / 'Library' / 'Application Support' / 'garlic-transfer' if MAC else Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
-VERSION = '1.36.3'
+VERSION = '1.36.4'
 MAX_RECOVERY = 32 * 1024 * 1024
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
@@ -2228,12 +2228,13 @@ def job_upload(target=None):
                 continue
             key = (match[1], match[3])
             if expected.get(key) != int(match[2]):
-                raise Fail('upload_incomplete')
+                raise Fail('upload_incomplete', Path(key[1]).name)
             if key not in completed and drain_until is not None:
                 drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
+            first_receipt = not completed
             completed.add(key)
             files = len(completed)
-            if files == 1 and not closed:
+            if first_receipt:
                 stage('transferring', hint=None)
             with LOCK:
                 JOB['progress'] = {'files': files, 'total': total}
@@ -2241,12 +2242,12 @@ def job_upload(target=None):
             finished = True
         elif 'response complete cmd=0x94' in low:
             closed = True
-            if files:
+            if files and not (finished and files == total):
                 stage('waiting_receipts', hint=None)
                 # Data and control lines come from different threads. A late receipt or
                 # a new control connection can still arrive after this notification.
                 drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
-            else:
+            elif not files:
                 # A control-session close does not report what is on the destination console.
                 with LOCK:
                     network_hint = isinstance(JOB.get('hint'), dict)
@@ -2258,9 +2259,12 @@ def job_upload(target=None):
         elif 'traceback' in low or 'error' in low:
             log(line)
         if closed and finished and files == total:
+            stage('transferring', hint=None)
             break
     if files and (files != total or not finished or not closed):
-        raise Fail('upload_incomplete', '%d/%d' % (files, total))
+        missing = ', '.join(Path(path).name for _, path in sorted(expected.keys() - completed))
+        detail = '%d/%d' % (files, total)
+        raise Fail('upload_incomplete', detail + (' · ' + missing if missing else ''))
     if not (closed and finished and files == total):
         refused_key_request(t0)
         raise Fail('upload_failed', 'process ended')

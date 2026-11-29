@@ -1,4 +1,6 @@
 {
+"Reuse a matching download from this computer": "复用这台电脑上匹配的备份",
+"If you sent saves from another computer or data folder, keep this off. The PS5 can keep the same date and size after a transfer, so an older copy could replace your newer progress.": "如果用其他电脑或数据目录回传过存档，请保持关闭。回传后 PS5 可能保留原来的时间和大小，复用旧备份可能覆盖较新的进度。",
 "Recovered copy": "恢复副本",
 "Recovered copies": "恢复副本",
 "The destination keeps its original mission title on the PS5. Replace its story progress?": "PS5 会继续显示目标槽位原来的任务名称。要用所选文件替换这个槽位的剧情进度吗？",

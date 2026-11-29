@@ -62,7 +62,7 @@ class LocalIPv6Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'could not read Windows network adapters'):
                 dt_source.local_link_local(self.sock)
 
-    def upload_stages(self, lines, ended=True, error='upload_failed', count=1, logs=None):
+    def upload_stages(self, lines, ended=True, error='upload_failed', count=1, logs=None, detail=None):
         with TemporaryDirectory() as directory, ExitStack() as stack:
             upload = Path(directory) / 'upload'
             upload.mkdir()
@@ -88,6 +88,8 @@ class LocalIPv6Tests(unittest.TestCase):
                 with self.assertRaises(app.Fail) as failure:
                     app.job_upload()
                 self.assertEqual(failure.exception.code, error)
+                if detail is not None:
+                    self.assertEqual(failure.exception.detail, detail)
                 self.assertFalse((Path(directory) / 'uploaded').exists())
         return stages.call_args_list
 
@@ -148,10 +150,23 @@ class LocalIPv6Tests(unittest.TestCase):
     def test_duplicate_completion_cannot_cover_a_missing_slot(self):
         complete = 'GFP5 file complete id=1 bytes=8 path=save0'
         self.upload_stages([complete, complete, 'response complete cmd=0xb3', 'response complete cmd=0x94'],
-                           ended=False, error='upload_incomplete', count=2)
+                           ended=False, error='upload_incomplete', count=2, detail='1/2 · save1')
 
     def test_short_file_cannot_complete_transfer(self):
-        self.upload_stages(['GFP5 file complete id=1 bytes=7 path=save0'], ended=False, error='upload_incomplete')
+        self.upload_stages(['GFP5 file complete id=1 bytes=7 path=save0'], ended=False, error='upload_incomplete', detail='save0')
+
+    def test_complete_close_skips_waiting_for_receipts(self):
+        stages = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0',
+                                     'response complete cmd=0xb3', 'response complete cmd=0x94'])
+        self.assertNotIn(('waiting_receipts',), [call.args for call in stages])
+        self.assertEqual(stages[-1].args, ('uploaded',))
+
+    def test_first_receipt_after_empty_close_clears_hint(self):
+        stages = self.upload_stages(['response complete cmd=0x94', 'GFP5 file complete id=1 bytes=8 path=save0',
+                                     'response complete cmd=0xb3'])
+        empty = next(i for i, call in enumerate(stages) if call.kwargs.get('hint') == 'upload_no_files_yet')
+        self.assertEqual(stages[empty + 1].args, ('transferring',))
+        self.assertEqual(stages[empty + 1].kwargs, {'hint': None})
 
     def test_final_file_can_be_logged_after_control_closes(self):
         calls = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0',
