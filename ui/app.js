@@ -306,7 +306,7 @@
                  patch: 'Edits saved. Send the save back when you’re done.',
                  restore: 'Originals are back in place. Send them to the PS5 to undo your edits.', upload: 'Save sent to the PS5.'}[job.kind];
     if (job.kind === 'patch' && S.state?.localEdit) toast(T('Local edits saved'));
-    else if (job.kind === 'recover') toast(T('The recovered slot is ready. Review the transfer before deleting anything on your PS5.'));
+    else if (job.kind === 'recover') { returnFile = null; toast(T('The recovered slot is ready. Review the transfer before deleting anything on your PS5.')); }
     else if (job.kind === 'patch') passed('Edits saved', 'Ready to send back to your PS5');
     else if (job.kind === 'upload') passed('Save delivered', 'Load it in GTA VI to check your changes');
     else if (msg) toast(msg);
@@ -457,6 +457,8 @@
     S.mainKey = key; S.shownView = view;
     const scroll = window.scrollY;
     main.innerHTML = ({connect: viewConnect, signin: viewSignin, pair: viewPair, download: viewDownload, edit: viewEdit, send: viewSend, credits: viewCredits})[view]();
+    const recent = main.querySelector('[data-local-recent]');
+    if (recent) showRecent(recent, st);
     if (newView && motionOK()) { main.classList.remove('is-entering'); void main.offsetWidth; main.classList.add('is-entering'); }   // a new screen rises in
     if (view === 'edit') { afterEdit(); window.scrollTo(0, scroll); }
     if (S.refocus) { main.querySelector('.round[aria-selected="true"]')?.focus({preventScroll: true}); S.refocus = false; }   // keyboard: stay on the section buttons
@@ -482,7 +484,56 @@
 
   const jobBox = kinds => `<div data-job="${kinds}"></div>`;
 
-  const openLocal = () => `<label class="btn"><span>Edit a decrypted file</span><input type="file" data-local-open ${running() ? 'disabled' : ''}></label> <button class="btn" data-act="local-library">Open saved local edits</button> <span data-local-list></span>`;
+  const saveFilename = name => /^(SARC[0-9]{4}|memory\.dat)$/.test(name);
+  const slotLabel = name => name === 'memory.dat' ? T('Autosave') : T('Manual save') + ' ' + Number(name.slice(4));
+  const backupDate = key => key.split('/').pop().replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/, '$1-$2-$3 $4:$5:$6');
+  const openLocal = () => `<section class="panel local-picker"><h3>Open a save on this computer</h3>
+      <div data-local-recent aria-live="polite"></div>
+      <details><summary>Import a file or folder</summary>
+        <p>Choose the dec folder to find its saves automatically, or open a SARC0000-style file or memory.dat.</p>
+        <div class="row"><label class="btn"><span>Choose a save folder</span><input type="file" webkitdirectory data-local-folder ${running() ? 'disabled' : ''}></label>
+        <label class="btn"><span>Choose one save file</span><input type="file" data-local-open ${running() ? 'disabled' : ''}></label></div>
+        <div data-folder-slots aria-live="polite"></div>
+      </details></section>`;
+
+  async function showRecent(box, st) {
+    if (running()) return;
+    try {
+      const [history, library] = await Promise.all([
+        api(st.console ? '/api/local-history' : '/api/offline-backups'), api('/api/local-library')
+      ]);
+      if (!box.isConnected) return;
+      const backups = history.sessions || history.backups || [];
+      const files = library.files || [];
+      const multipleDevices = new Set(backups.filter(id => id.includes('/')).map(id => id.split('/')[0])).size > 1;
+      const date = id => esc(backupDate(id) + (multipleDevices ? ' · ' + id.split('/')[0].slice(-4) : ''));
+      const backup = (id, latest) => `<button class="btn ${latest ? 'primary' : ''}" data-act="choose-backup" data-id="${esc(id)}">
+        ${latest ? esc(T(st.console ? 'Continue from latest download' : 'Open latest downloaded backup')) + ' · ' : ''}${date(id)}</button>`;
+      const edit = f => `<button class="btn" data-act="saved-edit" data-id="${esc(f.id)}">${esc(slotLabel(f.name))} · ${esc(new Date(f.modified * 1000).toLocaleString())}</button>`;
+      box.innerHTML = (backups.length ? backup(backups[0], true) : '') +
+        (backups.length > 1 ? `<details><summary>${esc(T('Earlier downloads'))}</summary><div class="row">${backups.slice(1).map(id => backup(id, false)).join('')}</div></details>` : '') +
+        (files.length ? `<details ${backups.length ? '' : 'open'}><summary>${esc(T('Saved local edits'))}</summary><div class="row">${files.map(edit).join('')}</div></details>` : '') +
+        (!files.length && !backups.length ? `<p class="note">${esc(T('No saves here yet. Download from your PS5 or import a backup below.'))}</p>` : '') +
+        '<div data-backup-slots aria-live="polite"></div>';
+    } catch (e) { if (box.isConnected) box.textContent = T(ERR[e.code] || ERR.internal); }
+  }
+
+  async function openLocalSave(path, body) {
+    if (running() || (dirtySlots(S.state).length && !confirm(T('Continue using the last saved version?')))) return;
+    try {
+      const st = await api(path, body);
+      returnFile = null;
+      S.manualView = 'edit';
+      onState(st);
+    } catch (e) { toast(T(ERR[e.code] || ERR.internal)); }
+  }
+
+  function importLocalFile(file) {
+    if (!saveFilename(file.name) || !file.size || file.size > 32 * 1024 * 1024) {
+      toast(T(ERR.invalid_recovery_file)); return;
+    }
+    openLocalSave('/api/local-open?' + new URLSearchParams({name: file.name}), file);
+  }
   let returnFile = null;
 
   async function localFileAction(action) {
@@ -641,9 +692,6 @@
       <div class="stack">
         ${signinFirst('download')}
         ${openLocal()}
-        <div class="row"><button class="btn" data-act="local-history">Open a previous download</button>
-          <span data-history-list></span></div>
-        <details><summary>Recover a decrypted story save</summary><p>Keep a separate copy of your decrypted file. If your PS5 has no story slots, create a new manual save on the receiving account and download it here first.</p></details>
         ${again ? '<div class="callout">You already have a save downloaded. Downloading again replaces it here, and edits you haven’t sent are lost.</div>' : ''}
         <ol class="how">
           <li><strong>In GTA VI, save your game, then go back to the PS5 home screen.</strong></li>
@@ -710,12 +758,13 @@
       ${st.reuseSummary ? `<p><span>${esc(T(st.reuseSummary.localGroup ? 'Reused the verified local download' : 'Received save images from the PS5'))}</span> · <span>Decrypted slots reused</span> ${st.reuseSummary.decrypted} / ${st.reuseSummary.total}</p>` : ''}
       ${st.localEdit ? `<section class="panel"><h3>Local decrypted file</h3><p>Save edits here, then export the file or choose a PS5 destination slot.</p>
         <div class="row"><button class="btn" data-act="local-export">Export decrypted file</button><button class="btn primary" data-act="local-return">Prepare to send to PS5</button><button class="link" data-act="local-close">Close local file</button></div></section>` : `
-      ${openLocal()}
+      <details><summary>Open another save</summary>${openLocal()}</details>
       ${returnFile ? `<button class="btn primary" data-act="attach-local" ${s.excluded || running() ? 'disabled' : ''}>Use edited file in this slot</button>` : ''}
       <div class="row"><button class="btn" data-act="exclude-slot"  ${running() ? 'disabled' : ''}>${s.excluded ? 'Undo slot deletion' : 'Delete this slot on next transfer'}</button>
         ${st.readyToUpload ? '<button class="link" data-act="go" data-view="send">Review transfer</button>' : ''}</div>
-      <details><summary>Recover a decrypted story save</summary>
-        <p>Choose the SARC0000, SARC0001 or memory.dat file from your old dec folder. GarlicSaves will package its story progress for the selected slot. The slot label may still show the template mission.</p>
+      <details><summary>Replace this slot with a backup</summary>
+        <p><strong>Destination slot</strong> · ${esc(missionName(s))} · ${esc(slotLabel(s.inner))}</p>
+        <p>Choose the backup to put into this slot. Your PS5 changes only after you send it back.</p>
         <label><span>Choose a decrypted file</span> <input type="file" data-recover-slot="${esc(s.file)}" data-selection="${esc(st.selectionId)}" ${running() || s.excluded ? 'disabled' : ''}></label></details>
       ${jobBox('recover')}`}
       ${(st.skipped || []).length ? `<div class="callout skipped"><div>Save Garage couldn’t read these saves, so they can’t be edited this time. They stay on the PS5 as they are, and you can edit the other saves as usual. Downloading again later may help.<ul class="skipped-list">${st.skipped.map(x => `
@@ -2766,32 +2815,28 @@
     if (['pair', 'download', 'upload'].includes(a) && mustSignIn(S.state)) { goSignIn(SIGNIN_BACK[a]); return; }
     if (a === 'pair') { act('/api/pair'); return; }
     if (['local-export','local-close','local-return'].includes(a)) { localFileAction(a); return; }
-    if (a === 'local-library') {
-      api('/api/local-library').then(({files}) => {
-        const el = main.querySelector('[data-local-list]');
-        if (el) el.innerHTML = files.length ? `<select aria-label="${esc(T('Open saved local edits'))}" data-local-id>${files.map(f => `<option value="${esc(f.id)}">${esc(f.name)} · ${esc(new Date(f.modified * 1000).toLocaleString())}</option>`).join('')}</select> <button class="btn" data-act="local-reopen">${esc(T('Open'))}</button>` : esc(T('No saved local edits yet'));
-      }).catch(() => toast(T(ERR.internal)));
+    if (a === 'saved-edit') { openLocalSave('/api/local-reopen', {id: b.dataset.id}); return; }
+    if (a === 'choose-backup') {
+      if (running()) return;
+      const id = b.dataset.id;
+      if (S.state.console) {
+        if (dirtySlots(S.state).length && !confirm(T('Continue using the last saved version?'))) return;
+        api('/api/open-history', {session: id}).then(st => { S.manualView = 'edit'; onState(st); })
+          .catch(e => toast(T(ERR[e.code] || ERR.internal)));
+      } else {
+        const box = main.querySelector('[data-backup-slots]');
+        box.dataset.backup = id;
+        box.textContent = T('Reading saves…');
+        api('/api/offline-backups?' + new URLSearchParams({backup: id})).then(({slots}) => {
+          if (!box.isConnected || box.dataset.backup !== id) return;
+          const names = Object.keys(slots);
+          box.innerHTML = names.length ? `<p>${esc(T('Choose the save to edit'))} · ${esc(backupDate(id))}</p><div class="row">${names.map(name =>
+            `<button class="btn" data-act="backup-slot" data-id="${esc(id)}" data-name="${esc(name)}">${esc(slotLabel(name))}${slots[name] ? ' · ' + esc(slots[name]) : ''}</button>`).join('')}</div>` : esc(T('No decrypted saves in this backup.'));
+        }).catch(e => { if (box.isConnected && box.dataset.backup === id) box.textContent = T(ERR[e.code] || ERR.internal); });
+      }
       return;
     }
-    if (a === 'local-reopen') {
-      const id = main.querySelector('[data-local-id]')?.value;
-      if (id && (!dirtySlots(S.state).length || confirm(T('Continue using the last saved version?'))))
-        act('/api/local-reopen', {id}, st => { returnFile = null; S.manualView = 'edit'; onState(st); });
-      return;
-    }
-    if (a === 'local-history') {
-      api('/api/local-history').then(({sessions}) => {
-        const el = main.querySelector('[data-history-list]');
-        if (el) el.innerHTML = sessions.length ? `<select aria-label="${esc(T('Previous downloads'))}" data-history>${sessions.map(id => `<option>${esc(id)}</option>`).join('')}</select> <button class="btn" data-act="open-history">${esc(T('Open'))}</button>` : esc(T('No previous downloads found'));
-      }).catch(() => toast(T(ERR.internal)));
-      return;
-    }
-    if (a === 'open-history') {
-      const session = main.querySelector('[data-history]')?.value;
-      if (session && confirm(T('Open this local snapshot? Check its date before sending it to your PS5.') + ' ' + session))
-        act('/api/open-history', {session}, st => { S.manualView = 'edit'; onState(st); });
-      return;
-    }
+    if (a === 'backup-slot') { openLocalSave('/api/open-backup-slot', {backup: b.dataset.id, name: b.dataset.name}); return; }
     if (a === 'attach-local' && returnFile) {
       if (mustSignIn(S.state)) { goSignIn('edit'); return; }
       const target = slotOf(S.slot);
@@ -3242,14 +3287,30 @@
 
   document.addEventListener('change', e => {
     const el = e.target;
-    if (el.hasAttribute('data-local-open')) {
-      const file = el.files[0];
+    if (el.hasAttribute('data-local-folder')) {
+      const files = Array.from(el.files).filter(f => saveFilename(f.name));
       el.value = '';
-      if (!file) return;
-      if (!/^(SARC[0-9]{4}|memory\.dat)$/.test(file.name) || !file.size || file.size > 32 * 1024 * 1024) { toast(T(ERR.invalid_recovery_file)); return; }
-      if (S.state.slots?.some(x => editCount(draftOf(x.file)) && dirty(x)) && !confirm(T('Continue using the last saved version?'))) return;
-      api('/api/local-open?' + new URLSearchParams({name: file.name}), file).then(st => { returnFile = null; S.manualView = 'edit'; onState(st); })
-        .catch(e => toast(T(ERR[e.code] || ERR.internal)));
+      const box = el.closest('.local-picker').querySelector('[data-folder-slots]');
+      box.replaceChildren();
+      if (files.length === 1) { importLocalFile(files[0]); return; }
+      box.textContent = T(files.length ? 'Choose the save to edit' : 'No decrypted saves in this folder. Open the dec folder of your backup.');
+      const row = document.createElement('div');
+      row.className = 'row'; box.append(row);
+      const counts = new Map();
+      for (const f of files) counts.set(f.name, (counts.get(f.name) || 0) + 1);
+      for (const f of files) {
+        const pick = document.createElement('button');
+        pick.className = 'btn';
+        const duplicate = counts.get(f.name) > 1;
+        pick.textContent = slotLabel(f.name) + ' · ' + (duplicate ? f.webkitRelativePath : f.name);
+        pick.onclick = () => importLocalFile(f);
+        row.append(pick);
+      }
+      return;
+    }
+    if (el.hasAttribute('data-local-open')) {
+      const file = el.files[0]; el.value = '';
+      if (file) importLocalFile(file);
       return;
     }
     if (el.hasAttribute('data-recover-slot')) {

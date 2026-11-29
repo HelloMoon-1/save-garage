@@ -879,3 +879,12 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
 
 #upstream-credit:not([hidden]) { display: inline-flex; flex-wrap: wrap; gap: .75em; margin-inline-start: .5em; }
 #dismiss-credit { color: inherit; font: inherit; }
+
+.local-picker > :first-child { margin-top: 0; }
+.local-picker details, .local-picker [data-backup-slots]:not(:empty),
+.local-picker [data-folder-slots]:not(:empty) { margin-top: .75rem; }
+.local-picker summary { cursor: pointer; }
+.local-picker label.btn { position: relative; }
+.local-picker label.btn:focus-within { outline: 2px solid var(--sg-focus); outline-offset: 3px; }
+.local-picker label.btn input[type="file"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.local-picker [data-folder-slots] button { overflow-wrap: anywhere; }

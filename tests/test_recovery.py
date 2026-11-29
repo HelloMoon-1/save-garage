@@ -11,6 +11,25 @@ import app
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_offline_picker_prefers_portable_copy_and_lists_supported_slots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            device = '0123456789AB'
+            date = '20261125-175836'
+            portable = root / 'portable'
+            for base in (portable, root / 'consoles'):
+                session = base / device / 'sessions' / date
+                (session / 'orig').mkdir(parents=True)
+                for name in ('SARC0004', 'SARC12345'):
+                    slot = session / 'dec' / ('sdimg_SAVEDATA' + name)
+                    slot.mkdir(parents=True)
+                    (slot / name).touch()
+            with patch.object(app, 'DATA', root), patch.object(app, 'saves_console_root', return_value=portable):
+                sessions = app.offline_backups()
+            preferred = portable / device / 'sessions' / date
+            self.assertEqual(sessions, {device + '/' + date: preferred})
+            self.assertEqual(app.backup_slots(preferred), {'SARC0004': ''})
+
     def test_reject_truncation_bad_sections_and_version(self):
         ids = (app.money.SEC_INV, app.money.SEC_STAT, app.money.SEC_LEDGER)
         offset = 16 + 20 * len(ids)
