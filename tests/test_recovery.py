@@ -92,7 +92,9 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(ready())
             (orig / 'hashes.json').write_text(json.dumps({name: app.backup_digest(orig / name) for name in names}))
             self.assertTrue(ready())
-            (live / names[1]).write_bytes(b'bad')
+            with patch.object(app, 'poll_digest', return_value=records[0]['sha256']):
+                (live / names[1]).write_bytes(b'bad')
+                self.assertFalse(ready())
             self.assertFalse(ready())
             (live / names[1]).unlink()
             self.assertFalse(ready())

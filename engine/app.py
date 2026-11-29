@@ -1737,8 +1737,7 @@ def encrypt_and_import(sess, slot, mod, source_session=None):
     return Path(out)
 
 
-@lru_cache(maxsize=256)
-def _backup_digest(path, signature):
+def backup_digest(path):
     with path.open('rb') as stream:
         result = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
@@ -1746,9 +1745,15 @@ def _backup_digest(path, signature):
         return result.hexdigest()
 
 
-def backup_digest(path):
-    info = path.stat()
-    return _backup_digest(path, (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+@lru_cache(maxsize=256)
+def _poll_digest(path, signature):
+    return backup_digest(path)
+
+
+def poll_digest(path):
+    status = path.stat()
+    return _poll_digest(path, (status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns,
+                               int(time.monotonic() // 30)))
 
 
 def snapshot_history():
@@ -1765,7 +1770,7 @@ def source_snapshot(session):
     return session.parent.parent if session.parent.name == 'recoveries' else session
 
 
-def backup_ready(sess, user, title, entry_id):
+def backup_ready(sess, user, title, entry_id, polling=False):
     """Check the working set and local originals against the download manifest before suggesting deletion."""
     try:
         manifest = json.loads((sess / 'lib/Transfer-Metadata/manifest.json').read_text('utf-8'))
@@ -1773,6 +1778,9 @@ def backup_ready(sess, user, title, entry_id):
         live = sess / 'lib/Saves' / user / title
         sizes_path = sess / 'orig/sizes.json'
         original_sizes = json.loads(sizes_path.read_text('utf-8')) if sizes_path.is_file() else {}
+        digest = poll_digest if polling else backup_digest
+        if not polling:
+            _poll_digest.cache_clear()
         hashes_path = sess / 'orig/hashes.json'
         if hashes_path.is_file():
             hashes = json.loads(hashes_path.read_text('utf-8'))
@@ -1789,7 +1797,7 @@ def backup_ready(sess, user, title, entry_id):
             names.add(name)
             size = int(row['size'])
             backup_size = int(original_sizes.get(name, size))
-            if backup_digest(live / name) != row['sha256'] or backup_digest(sess / 'orig' / name) != hashes.get(name):
+            if digest(live / name) != row['sha256'] or digest(sess / 'orig' / name) != hashes.get(name):
                 return False
             if min(size, backup_size) <= 0 or (live / name).stat().st_size != size or (sess / 'orig' / name).stat().st_size != backup_size:
                 return False
@@ -2153,7 +2161,7 @@ def same_subnet(host):
         return None
 
 
-def public_state():
+def public_state(polling=False):
     with LOCK:
         s = json.loads(json.dumps({k: v for k, v in STATE.items()}))
         for sl in s['slots']:
@@ -2161,7 +2169,7 @@ def public_state():
             for it in sl['items']:
                 it.pop('type', None)
         s['readyToUpload'] = s['readyToUpload'] or pending_slot_changes()
-        s['backupReady'] = bool(s['session'] and s['user'] and backup_ready(Path(s['session']), s['user']['id'], s['title'], s['entryId']))
+        s['backupReady'] = bool(s['session'] and s['user'] and backup_ready(Path(s['session']), s['user']['id'], s['title'], s['entryId'], polling=polling))
         if s.get('session'):
             active = Path(s['session'])
             s['draftSession'] = hashlib.sha256(str(active).encode()).hexdigest()[:24]
@@ -2249,7 +2257,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {'sessions': sorted(history, reverse=True), 'sent': [k for k, p in history.items() if (p / 'uploaded').exists()]})
         if path == '/api/state':
             LAST_SEEN['t'] = time.time()
-            return self._send(200, public_state())
+            return self._send(200, public_state(polling=parse_qs(url.query).get('verifyBackup') != ['1']))
         if path == '/api/savedata':                     # browse any section of the save
             q = parse_qs(url.query)
             slot = slot_by_file((q.get('file') or [''])[0]) if STATE['session'] else None

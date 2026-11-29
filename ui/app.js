@@ -2825,6 +2825,13 @@
     if (b.tagName === 'A') return;
     e.preventDefault();
     if (a === 'go') {
+      if (b.dataset.view === 'send') {
+        api('/api/state?verifyBackup=1').then(st => {
+          S.localError = null; S.manualView = 'send'; S.mainKey = '';
+          onState(st); main.focus({preventScroll: true});
+        }).catch(e => toast(T(ERR[e.code] || ERR.internal)));
+        return;
+      }
       if (b.dataset.view === 'credits' && S.manualView !== 'credits') S.beforeCredits = S.manualView;
       S.localError = null; S.manualView = b.dataset.view === 'back' ? S.beforeCredits || null : b.dataset.view; if (b.dataset.view !== 'signin') S.signinFor = null; S.mainKey = '';
       renderRoute(); renderMain(); renderSigninLeft(); renderJob(); renderPending();
