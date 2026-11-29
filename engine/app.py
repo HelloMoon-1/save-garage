@@ -7,7 +7,7 @@ from pathlib import Path
 from contextlib import contextmanager, ExitStack
 from urllib.parse import urlsplit, parse_qs
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import tempfile, filecmp
+import tempfile, filecmp, queue
 import slotreuse
 import money, garlic, savedit, service_rank, updater
 
@@ -1881,6 +1881,30 @@ def upload_network_hint(line):
             'platform': sys.platform}
 
 
+def upload_lines(stream, deadline):
+    """Read independent control/data notifications with a deadline only while draining a closed session."""
+    events = queue.SimpleQueue()
+
+    def pump():
+        try:
+            for line in stream:
+                events.put(line)
+        finally:
+            events.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    while True:
+        until = deadline()
+        timeout = max(0., until - time.monotonic()) if until is not None else None
+        try:
+            line = events.get(timeout=timeout)
+        except queue.Empty:
+            return
+        if line is None:
+            return
+        yield line
+
+
 def job_upload(target=None):
     """Send the session's saves back to the PS5: to the account they came from, or, with target (another user on this PS5,
     an 8-hex user ID), as that account's saves, signed for it first (copy_to_user)."""
@@ -1916,10 +1940,12 @@ def job_upload(target=None):
     p = spawn(['poc.dt_source'], env=env)
     stage('waiting_console')
     files = 0; finished = False
+    closed = False
+    drain_until = None
     waiting_for_data = False
     data_seen = False
     disconnects = 0
-    for line in p.stdout:
+    for line in upload_lines(p.stdout, lambda: drain_until):
         line = line.rstrip(); low = line.lower()
         hint = upload_network_hint(line)
         if hint:
@@ -1949,10 +1975,19 @@ def job_upload(target=None):
                 stage('waiting_console', hint={'code': 'ipv6_data_unreached', 'platform': sys.platform})
                 log('The console reconnected without opening the IPv6 data connection (TCP 1005).')
         if '[tcp] connection from' in low:
+            # A new control connection starts a fresh attempt. Never pool receipts across attempts.
+            if files or finished or closed:
+                completed.clear()
+                files, finished, closed = 0, False, False
+                with LOCK:
+                    JOB['progress'] = {'files': 0, 'total': total}
+            drain_until = None
             if disconnects < 2:
                 stage('console_connected', hint=None)
         elif 'gfp5 id=' in low and ' path=' in low and files == 0:
             stage('transferring', hint=None)
+        elif drain_until is not None and '[data] gfp5 chunk' in low:
+            drain_until = time.monotonic() + 120
         elif 'gfp5 file complete' in low:
             match = re.search(r'GFP5 file complete id=(\d+) bytes=(\d+) path=(.+)$', line)
             if not match:
@@ -1960,6 +1995,8 @@ def job_upload(target=None):
             key = (match[1], match[3])
             if expected.get(key) != int(match[2]):
                 raise Fail('upload_incomplete')
+            if key not in completed and drain_until is not None:
+                drain_until = time.monotonic() + 120
             completed.add(key)
             files = len(completed)
             with LOCK:
@@ -1969,12 +2006,12 @@ def job_upload(target=None):
         elif 'response complete cmd=0xb3' in low:
             finished = True
         elif 'response complete cmd=0x94' in low:
-            if files:
-                if files != total or not finished:
-                    raise Fail('upload_incomplete', f'{files}/{total}')
-                break
-            finished = False
-            if files == 0:
+            closed = True
+            if files or finished:
+                # Data and control lines come from different threads. A late receipt or
+                # a new control connection can still arrive after this notification.
+                drain_until = time.monotonic() + 120
+            else:
                 # A control-session close does not report what is on the destination console.
                 with LOCK:
                     network_hint = isinstance(JOB.get('hint'), dict)
@@ -1985,9 +2022,11 @@ def job_upload(target=None):
             raise Fail('port_in_use', line)
         elif 'traceback' in low or 'error' in low:
             log(line)
-    if files and files != total:
+        if closed and finished and files == total:
+            break
+    if files and (files != total or not finished or not closed):
         raise Fail('upload_incomplete', f'{files}/{total}')
-    if not (finished and files == total):
+    if not (closed and finished and files == total):
         refused_key_request(t0)
         raise Fail('upload_failed', 'process ended')
     time.sleep(3)

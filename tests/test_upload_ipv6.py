@@ -123,6 +123,25 @@ class LocalIPv6Tests(unittest.TestCase):
     def test_short_file_cannot_complete_transfer(self):
         self.upload_stages(['GFP5 file complete id=1 bytes=7 path=save0'], ended=False, error='upload_incomplete')
 
+    def test_final_file_can_be_logged_after_control_closes(self):
+        calls = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0',
+                                    'response complete cmd=0xb3', 'response complete cmd=0x94',
+                                    'GFP5 file complete id=1 bytes=8 path=save1'], count=2)
+        self.assertEqual(calls[-1].args, ('uploaded',))
+
+    def test_retry_after_partial_transfer_verifies_a_fresh_manifest(self):
+        first = ['GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0x94',
+                 '[tcp] connection from console']
+        last = ['GFP5 file complete id=1 bytes=8 path=save1', 'response complete cmd=0xb3',
+                'response complete cmd=0x94']
+        self.upload_stages(first + last, ended=False, error='upload_incomplete', count=2)
+        calls = self.upload_stages(first + [first[0]] + last, count=2)
+        self.assertEqual(calls[-1].args, ('uploaded',))
+
+    def test_eof_before_console_close_preserves_retry(self):
+        self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0xb3'],
+                           ended=False, error='upload_incomplete')
+
     def test_unknown_interface_and_unrelated_messages(self):
         with patch('psutil.net_if_addrs', return_value={}):
             with self.assertRaises(dt_source.LocalIPv6Unavailable) as failure:
