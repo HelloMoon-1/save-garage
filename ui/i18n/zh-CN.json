@@ -1,4 +1,9 @@
 {
+"The PS5 requested power confirmation from this computer.": "PS5 已向电脑请求电源确认。",
+"This computer triggered the automatic power response.": "电脑已触发自动电源响应。",
+"This computer finished sending the power response.": "电脑已发送电源响应。",
+"The PS5 opened the data connection.": "PS5 已连上电脑的数据通道。",
+"The control connection ended before the first file finished.": "首个文件传完前，控制连接已断开。",
 "Open saved local edits": "打开已保存的本地修改",
 "No saved local edits yet": "暂无已保存的本地修改",
 "Reused the verified local download": "已按主机时间和大小复用通过哈希校验的本地原档",

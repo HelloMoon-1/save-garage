@@ -1881,6 +1881,14 @@ def upload_network_hint(line):
             'platform': sys.platform}
 
 
+# Human-readable milestones already emitted by the source worker, without addresses or account IDs.
+UPLOAD_POWER_LOG = {
+    "[power] type 'power' to simulate the source console power button": 'The PS5 requested power confirmation from this computer.',
+    '[dt] power-button simulation signalled': 'This computer triggered the automatic power response.',
+    '[cmd] response complete cmd=0x91': 'This computer finished sending the power response.',
+}
+
+
 def upload_lines(stream, deadline):
     """Read independent control/data notifications with a deadline only while draining a closed session."""
     events = queue.SimpleQueue()
@@ -1945,8 +1953,18 @@ def job_upload(target=None):
     waiting_for_data = False
     data_seen = False
     disconnects = 0
+    data_reported = False
     for line in upload_lines(p.stdout, lambda: drain_until):
         line = line.rstrip(); low = line.lower()
+        if low in UPLOAD_POWER_LOG:
+            log(UPLOAD_POWER_LOG[low])
+        elif low.startswith('[tcp] connection from'):
+            data_reported = False
+        elif low.startswith('[data] connection from') and not data_reported:
+            log('The PS5 opened the data connection.')
+            data_reported = True
+        elif low.startswith('[cmd] session ended:') and not files and not closed:
+            log('The control connection ended before the first file finished.')
         hint = upload_network_hint(line)
         if hint:
             stage('waiting_console', hint=hint)

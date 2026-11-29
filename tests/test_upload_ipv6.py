@@ -62,7 +62,7 @@ class LocalIPv6Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'could not read Windows network adapters'):
                 dt_source.local_link_local(self.sock)
 
-    def upload_stages(self, lines, ended=True, error='upload_failed', count=1):
+    def upload_stages(self, lines, ended=True, error='upload_failed', count=1, logs=None):
         with TemporaryDirectory() as directory, ExitStack() as stack:
             upload = Path(directory) / 'upload'
             upload.mkdir()
@@ -72,8 +72,12 @@ class LocalIPv6Tests(unittest.TestCase):
                      'title': 'game', 'slots': [], 'user': {'name': 'example', 'id': '1'}, 'entryId': 1}
             stack.enter_context(patch.dict(app.STATE, state))
             stack.enter_context(patch.dict(app.JOB))
-            for name in ('run_tool', 'backup_ready', 'prefix_path', 'relay', 'refused_key_request', 'log'):
+            for name in ('run_tool', 'backup_ready', 'prefix_path', 'relay', 'refused_key_request'):
                 stack.enter_context(patch.object(app, name))
+            def record(message):
+                if logs is not None and not message.startswith('stage: '):
+                    logs.append(message)
+            stack.enter_context(patch.object(app, 'log', side_effect=record))
             stack.enter_context(patch.object(app.slotreuse, 'invalidate_group'))
             stack.enter_context(patch.object(app.time, 'sleep'))
             stack.enter_context(patch.object(app, 'spawn', return_value=SimpleNamespace(stdout=lines)))
@@ -86,6 +90,21 @@ class LocalIPv6Tests(unittest.TestCase):
                 self.assertEqual(failure.exception.code, error)
                 self.assertFalse((Path(directory) / 'uploaded').exists())
         return stages.call_args_list
+
+    def test_power_diagnostics_distinguish_a_local_signal_from_a_sent_response(self):
+        request = "[power] type 'power' to simulate the source console power button"
+        signal = '[dt] power-button simulation signalled'
+        sent = '[cmd] response complete cmd=0x91'
+        lost = '[cmd] session ended: connection closed after 0/24 bytes'
+        logs = []
+        self.upload_stages([request, signal, lost], ended=False, logs=logs)
+        self.assertEqual(logs, [app.UPLOAD_POWER_LOG[request], app.UPLOAD_POWER_LOG[signal],
+                                'The control connection ended before the first file finished.'])
+        logs.clear()
+        self.upload_stages([request, signal, sent, '[data] connection from example', '[data] connection from example',
+                            'GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0xb3',
+                            'response complete cmd=0x94'], logs=logs)
+        self.assertEqual(logs, [*app.UPLOAD_POWER_LOG.values(), 'The PS5 opened the data connection.'])
 
     def test_empty_control_close_waits_without_prompting_to_delete(self):
         close = '[cmd] response complete cmd=0x94'
