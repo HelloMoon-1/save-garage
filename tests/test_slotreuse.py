@@ -10,6 +10,21 @@ import slotreuse
 
 
 class SaveReuseTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'POSIX directory modes')
+    def test_existing_cache_root_is_private_without_changing_the_parent(self):
+        with TemporaryDirectory() as tmp:
+            console = Path(tmp)
+            console.chmod(0o755)
+            for kind in ('slot-cache', 'resigned-cache'):
+                leaf = console / kind / 'v2' / 'account'
+                leaf.mkdir(parents=True)
+                for path in (leaf, leaf.parent, leaf.parent.parent):
+                    path.chmod(0o755)
+                self.assertEqual(slotreuse.cache_scope(console, kind, 'account'), leaf)
+                for path in (leaf, leaf.parent, leaf.parent.parent):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(console.stat().st_mode & 0o777, 0o755)
+
     def test_reuse_checks_both_ciphertext_and_the_entire_plaintext_tree(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

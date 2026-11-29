@@ -29,7 +29,7 @@ else:
 DATA = APP_SUPPORT / 'MoonSlot' if DESKTOP else ROOT / 'data'
 # GarlicTransfer (Electron) user-data folder, used to reuse a pairing it already made.
 GT_DIR = Path.home() / 'Library' / 'Application Support' / 'garlic-transfer' if MAC else Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
-VERSION = '1.36.1'
+VERSION = '1.36.2'
 MAX_RECOVERY = 32 * 1024 * 1024
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
@@ -836,7 +836,8 @@ def copy_to_user(sess, lib, entry_id, target):
     work.mkdir(parents=True)
     out = []
     fresh = []
-    account_cache = console_dir() / 'resigned-cache' / 'v2' / slotreuse.account_key(owner) / title / slotreuse.account_key(target) / slotreuse.account_key(account)
+    account_cache = slotreuse.cache_scope(console_dir(), 'resigned-cache', slotreuse.account_key(owner), title,
+                                         slotreuse.account_key(target), slotreuse.account_key(account))
     for i, src in enumerate(sources):
         with LOCK:
             JOB['progress'] = {'files': i, 'total': len(sources)}

@@ -10,7 +10,7 @@ abstract: >-
   between the PS5 and a computer through the console's own Data Transfer feature, and is decrypted and re-encrypted
   through GarlicSaves. It edits money, ammo and guns, stats, levels, the 100% checklist, the game's story cheats and
   more, and documents what it learned about the save format.
-version: 1.36.1
+version: 1.36.2
 date-released: 2026-11-29
 license: GPL-3.0-only
 repository-code: "https://github.com/NotHGM/save-garage"

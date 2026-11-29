@@ -69,6 +69,21 @@ def private_dir(path):
     return path
 
 
+def cache_scope(console, kind, *parts):
+    # Older installations may have created these cache directories with the process umask.
+    # Only change our cache tree, never the console or its parent directories.
+    root = console / kind
+    target = root.joinpath('v2', *parts)
+    path = console
+    for part in target.relative_to(console).parts:
+        path = path / part
+        if os.name != 'posix' or path.is_symlink() or not path.is_dir():
+            break
+        if (path.stat().st_mode & 0o777) != 0o700:
+            path.chmod(0o700)
+    return target
+
+
 def account_key(account):
     return hashlib.sha256(account.encode()).hexdigest()
 
@@ -144,7 +159,7 @@ def scope(console, owner, title, name):
     if (not re.fullmatch('[0-9a-fA-F]{8}', owner) or not re.fullmatch('PPSA[0-9]{5}', title)
             or not re.fullmatch(r'sdimg_(?:SAVEDATASARC[0-9]+|sce_sdmemory)', name)):
         raise ValueError('invalid cache scope')
-    return console / 'slot-cache' / 'v2' / account_key(owner) / title / name
+    return cache_scope(console, 'slot-cache', account_key(owner), title, name)
 
 
 def remember_pair(cache, image, folder, account):

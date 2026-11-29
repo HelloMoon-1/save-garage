@@ -321,7 +321,7 @@
                  patch: 'Edits saved. Send the save back when you’re done.',
                  restore: 'Originals are back in place. Send them to the PS5 to undo your edits.', upload: 'Save sent to the PS5.'}[job.kind];
     if (job.kind === 'patch' && S.state?.localEdit) toast(T('Local edits saved'));
-    else if (job.kind === 'recover') { returnFile = null; toast(T('The recovered slot is ready. Review the transfer before deleting anything on your PS5.')); }
+    else if (job.kind === 'recover') { returnFile = null; S.mainKey = ''; }
     else if (job.kind === 'patch') passed('Edits saved', 'Ready to send back to your PS5');
     else if (job.kind === 'upload') passed('Save delivered', 'Load it in GTA VI to check your changes');
     else if (msg) toast(msg);
@@ -460,7 +460,7 @@
     const job = st.job || {};
     const s = slotOf(S.slot);
     const key = [view, view === 'credits' ? flowView(st) : '', st.console?.host, st.paired, st.hasSession, st.backupReady, S.sig, st.selectionId, (st.slots || []).map(x => +!!x.excluded).join(''), st.readyToUpload, st.resumeDownload, running(),
-      view === 'edit' ? [S.slot, S.tab, S.detail[S.slot] ? 1 : 0, S.stats[S.slot] ? 1 : 0, s?.modified, JSON.stringify(s?.applied || null)].join(',') : '',
+      view === 'edit' ? [S.slot, S.tab, job.kind === 'recover' && job.status === 'done', S.detail[S.slot] ? 1 : 0, S.stats[S.slot] ? 1 : 0, s?.modified, JSON.stringify(s?.applied || null)].join(',') : '',
       view === 'connect' ? [S.searching, JSON.stringify(S.consoles)].join(',') : '',
       view === 'send' ? [job.kind === 'upload' && job.stage === 'uploaded', (st.slots || []).map(x => x.modified).join(''),
         (st.users || []).map(u => u.id).join(' '), S.sendTo || ''].join(',') : '',
@@ -781,6 +781,8 @@
     const st = S.state;
     const s = slotOf(S.slot);
     if (!s) return empty('No story saves were found in this download.', 'save');
+    const recovered = st.readyToUpload && ((st.slots || []).some(slot => slot.recovered) ||
+      (st.job?.kind === 'recover' && st.job.status === 'done'));
     const sel = SECTIONS.some(([id]) => id === S.tab) ? S.tab : 'overview';
     return `
       <section class="title-card"><span class="chip">${label(s)}</span><h1 data-no-i18n>${esc(missionName(s))}</h1>
@@ -797,11 +799,13 @@
       <details><summary>Open another save</summary>${openLocal()}</details>
       ${returnFile ? `<p class="callout">${esc(slotLabel(returnFile.name))} (${esc(returnFile.name)}) · ${esc(T('Choose the destination slot above, then review the replacement.'))}</p><button class="btn primary" data-act="attach-local" ${!returnTarget || s.excluded || running() ? 'disabled' : ''}>Use edited file in this slot</button>` : ''}
       <div class="row"><button class="btn" data-act="exclude-slot"  ${running() ? 'disabled' : ''}>${s.excluded ? 'Undo slot deletion' : 'Delete this slot on next transfer'}</button>
-        ${st.readyToUpload ? '<button class="link" data-act="go" data-view="send">Review transfer</button>' : ''}</div>
+        ${st.readyToUpload && !recovered ? '<button class="link" data-act="go" data-view="send">Review transfer</button>' : ''}</div>
       <details><summary>Replace this slot with a backup</summary>
         <p><strong>Destination slot</strong> · ${esc(missionName(s))} · ${esc(slotLabel(s.inner))}</p>
         <p>Choose the backup to put into this slot. Your PS5 changes only after you send it back.</p>
         <label class="btn recovery-file"><span>Choose a decrypted file</span> <input type="file" data-recover-slot="${esc(s.file)}" data-selection="${esc(st.selectionId)}" ${running() || s.excluded ? 'disabled' : ''}></label></details>
+      ${recovered ? `<div class="callout" role="status">${esc(T('The recovered slot is ready. Review the transfer before deleting anything on your PS5.'))}
+        <button class="link" data-act="go" data-view="send">${esc(T('Review transfer'))}</button></div>` : ''}
       ${jobBox('recover')}`}
       ${(st.skipped || []).length ? `<div class="callout skipped"><div>Save Garage couldn’t read these saves, so they can’t be edited this time. They stay on the PS5 as they are, and you can edit the other saves as usual. Downloading again later may help.<ul class="skipped-list">${st.skipped.map(x => `
         <li><span>${label(x)}</span>: <span data-no-i18n>${esc(skippedName(x))}</span></li>`).join('')}</ul></div></div>` : ''}
