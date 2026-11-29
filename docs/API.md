@@ -389,3 +389,11 @@ this build, or files missing), `network` (the download didn't finish), `disk`, `
 `start_failed` (the new version didn't answer `/api/state` within 90 s, or stopped before it did, so the old version
 was put back) or `internal`. A version that didn't start or couldn't be installed (`start_failed`, `install_failed`)
 is not tried again; the other failures are retried at the next check.
+
+### Local decrypted files and transfer reuse
+
+`POST /api/local-open?name=SARC0000` accepts raw application/octet-stream JSAV data (up to 32 MiB); `memory.dat` is also accepted. The response is the editor state with `localEdit: true`. Use the normal slot, preview and patch APIs. Include the current `selectionId` in the patch. This mode stores local edits without signing in or packaging for a console. Export with `GET /api/local-file?selectionId=…`. Close with `POST /api/local-close` and the same selection ID. Use the existing recover-slot endpoint to package the saved result for a selected destination.
+
+`GET /api/local-library` lists saved local edits. Reopen an entry with `POST /api/local-reopen` and its `id`. For a selected console, `GET /api/local-history` lists earlier downloads. `POST /api/open-history` takes the selected `session` and checks its local files before opening.
+
+`POST /api/download` accepts `{"reuse": false}` to force a new console transfer. Service-side work is skipped on validated local content matches. An actual return to the console still includes every retained slot.

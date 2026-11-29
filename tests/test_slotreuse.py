@@ -1,0 +1,65 @@
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
+import slotreuse
+
+
+class SaveReuseTests(unittest.TestCase):
+    def test_reuse_checks_both_ciphertext_and_the_entire_plaintext_tree(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved = root / 'image'
+            saved.write_bytes(b'first')
+            dec = root / 'dec'
+            dec.mkdir()
+            (dec / 'SARC0001').write_bytes(b'payload')
+            sidecar = dec / 'chives.dat'
+            sidecar.write_bytes(b'packaging')
+            cache = root / 'cache'
+            slotreuse.remember_pair(cache, saved, dec, 'account')
+            self.assertTrue(slotreuse.cached_dec(cache, saved, root / 'found'))
+            self.assertIsNone(slotreuse.cached_image(cache, dec, 'different'))
+            out = slotreuse.cached_image(cache, dec, 'account')
+            self.assertEqual(out.read_bytes(), b'first')
+            out.write_bytes(b'wrong')
+            self.assertIsNone(slotreuse.cached_image(cache, dec, 'account'))
+            sidecar.write_bytes(b'different')
+            self.assertIsNone(slotreuse.cached_image(cache, dec, 'account'))
+            (out.parent / 'dec/chives.dat').write_bytes(b'wrong')
+            self.assertFalse(slotreuse.cached_dec(cache, saved, root / 'corrupt'))
+            saved.write_bytes(b'other')
+            self.assertFalse(slotreuse.cached_dec(cache, saved, root / 'miss'))
+
+    def test_download_checks_local_hash_timestamp_and_return_barrier(self):
+        owner, title = '00000001', 'PPSA01547'
+        path = '/user/home/' + owner + '/savedata_prospero/' + title + '/'
+        with TemporaryDirectory() as tmp:
+            sessions = Path(tmp) / 'sessions'
+            orig = sessions / '20261128-000000/orig'
+            orig.mkdir(parents=True)
+            image = orig / 'sdimg_SAVEDATASARC0000'
+            image.write_bytes(b'abc')
+            files = [{'file': image.name, 'size': 3, 'sha256': slotreuse.digest(image), 'path': path + image.name}]
+            manifest = {'1': {'files': files}, 'files': files}
+            marker = orig / 'download.json'
+            marker.write_text(json.dumps({'manifest': manifest, 'stamp': [100]}))
+            lib = sessions / '20261129-000000/lib'
+            lib.mkdir(parents=True)
+            with patch.object(slotreuse, 'identity', return_value=[101]):
+                self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
+            with patch.object(slotreuse, 'identity', return_value=[100]):
+                image.write_bytes(b'bad')
+                self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
+                image.write_bytes(b'abc')
+                slotreuse.invalidate_group(lib.parent, owner, title)
+                os.utime(marker, (10, 10))
+                self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
+                (Path(tmp) / 'slot-cache' / owner / title / 'transfer-started').unlink()
+                self.assertTrue(slotreuse.reuse_entry(lib, 1, path))
+                self.assertEqual((lib / 'Saves' / owner / title / image.name).read_bytes(), b'abc')

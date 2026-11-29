@@ -74,6 +74,7 @@ class LocalIPv6Tests(unittest.TestCase):
             stack.enter_context(patch.dict(app.JOB))
             for name in ('run_tool', 'backup_ready', 'prefix_path', 'relay', 'refused_key_request', 'log'):
                 stack.enter_context(patch.object(app, name))
+            stack.enter_context(patch.object(app.slotreuse, 'invalidate_group'))
             stack.enter_context(patch.object(app.time, 'sleep'))
             stack.enter_context(patch.object(app, 'spawn', return_value=SimpleNamespace(stdout=lines)))
             stages = stack.enter_context(patch.object(app, 'stage', wraps=app.stage))

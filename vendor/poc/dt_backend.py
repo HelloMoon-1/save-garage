@@ -160,7 +160,7 @@ def index_downloaded_manifests(output):
     return downloaded
 
 
-def download(options):
+def download(options, reuse_save=None):
     oracle_host = options["oracleHost"]
     oracle_port = int(options.get("oraclePort", 9022))
     client = options["clientHost"]
@@ -315,8 +315,13 @@ def download(options):
             progress = report_bytes if options.get("reportProgress") else None
             if progress:
                 progress(0)
-            for index, (entry_id, path, _, _) in enumerate(selected_rows, 1):
+            for index, (entry_id, path, size, _) in enumerate(selected_rows, 1):
                 emit("status", step=4, message=f"Downloading entry {entry_id} ({index}/{len(selected_rows)}).")
+                if reuse_save and reuse_save(output, entry_id, path):
+                    emit("reused", entryId=entry_id, message="Matched save metadata and verified local original hashes.")
+                    if progress and isinstance(size, int) and size >= 0:
+                        progress(size)
+                    continue
                 download_entry(data, entry_id, output, package_only=path.startswith("/user/app/"), on_bytes=progress)
             index_downloaded_manifests(output)
 

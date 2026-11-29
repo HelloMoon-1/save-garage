@@ -8,6 +8,7 @@ try:
 except Exception:
     pass
 from poc import dt_backend as B
+import slotreuse
 
 real_stdin = sys.stdin
 opts = json.loads(sys.argv[1]); titles = set(opts.pop('titles')); wanted_owner = opts.pop('owner', None)
@@ -62,7 +63,7 @@ class Stdin:
 
 sys.stdin = Stdin()
 try:
-    B.download(opts)
+    B.download(opts, reuse_save=slotreuse.reuse_entry if opts.pop('reuseDownloads', True) else None)
 except Exception as exc:
     emit('error', message='%s: %s' % (type(exc).__name__, exc))
     raise SystemExit(1)
