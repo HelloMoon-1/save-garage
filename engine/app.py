@@ -2116,6 +2116,17 @@ def upload_lines(stream, deadline):
         yield line
 
 
+def connection_note(line):
+    """The transfer tool's "[data] connection from ('fe80::…', 51234, 0, 2)" as a Show details line: which connection
+    (data or control) and over IPv4 or IPv6, without the address, which can identify the PS5. A send-back without a
+    data line never got the PS5's data connection: network, firewall or VPN (issue #31)."""
+    m = re.search(r"\[(data|tcp)\] connection from \('([^']*)'", line)
+    if not m:
+        return '[%s] connection from the PS5' % ('data' if '[data]' in line.lower() else 'tcp')
+    host = m[2].lower()
+    return '[%s] connection from the PS5 over %s' % (m[1], 'IPv6' if ':' in host and not host.startswith('::ffff:') else 'IPv4')
+
+
 def job_upload(target=None):
     """Send the session's saves back to the PS5: to the account they came from, or, with target (another user on this PS5,
     an 8-hex user ID), as that account's saves, signed for it first (copy_to_user)."""
@@ -2176,6 +2187,8 @@ def job_upload(target=None):
             continue
         if 'srch' in low or not line:
             continue
+        if '[data] connection from' in low or '[tcp] connection from' in low:
+            log(connection_note(line))
         if 'session ended' in low or 'connection ended' in low or 'traceback' in low or 'error' in low:
             refused_key_request(t0)             # a channel closed because GarlicSaves turned its key request down
         if 'could not read windows network adapters' in low:

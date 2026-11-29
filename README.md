@@ -216,7 +216,7 @@ backups or GarlicSaves sign-in.
 - [savegarage.dev](https://savegarage.dev): the website, with the step-by-step guide, the FAQ, safety and how
   to check a download, and the changelog.
 - [GTA 6 hash database](https://github.com/NotHGM/gta6-hash-database): every name Save Garage has decoded (stats, items,
-  vehicles, missions, save keys) with the evidence for each, plus 2.39 million GTA VI hashes from the community's name
+  vehicles, missions, save keys) with the evidence for each, plus 2.40 million GTA VI hashes from the community's name
   lists, as searchable text tables.
 
 ## Good to know
@@ -282,6 +282,8 @@ backups or GarlicSaves sign-in.
 
 ## Troubleshooting
 
+Save Garage has these answers built in, offline and in every language it has: click **Help** at the top of the page.
+
 More answers, named after the exact messages the app shows, are in the
 [guide's troubleshooting](https://savegarage.dev/guide#troubleshooting) and the [FAQ](https://savegarage.dev/faq).
 
@@ -292,6 +294,7 @@ More answers, named after the exact messages the app shows, are in the
 | Ports 1004 to 1006 are in use | Close any other save-transfer tool or second copy of Save Garage. |
 | The PS5 says there's nothing to transfer | A GTA VI save is still on the console. Delete it, then open Data Transfer again. |
 | Sending back shows "This transfer needs IPv6 on the local network" | Some PS5 consoles on 14.23 fetch the save over IPv6, even when everything else uses IPv4. The page names the network adapter the computer uses for the PS5 and says how to turn IPv6 on for it (it's on by default on most computers). Leave the page open, turn it on, then search again on the PS5 and select Save Garage. Nothing needs to change on the router. |
+| Sending back fails with NW-102248-7 or NW-102264-5, or stops after "PS5 connected" | Update Save Garage first (1.31.0 fixed NW-102248-7 on some consoles). Then: turn off any VPN or proxy on the computer, including "TUN" or "system proxy" modes; keep the PS5 and the computer on the same home network, not guest Wi-Fi (a phone hotspot for both is a quick test); turn IPv6 on for the network adapter; set the Windows network to Private and allow Python, or add the rule in [docs/transfer-network.md](docs/transfer-network.md); and add an exception for Save Garage in any security suite. Running Save Garage as administrator isn't needed. |
 | A download says some saves couldn't be read | GarlicSaves now and then sends back a damaged copy of one save. Save Garage asks for it again twice; if it's still damaged, that save is left out and stays on the PS5 as it is, and the others can be edited. Downloading again later usually reads it. |
 | Decryption service offline | Check your internet connection. GarlicSaves may also be down for a while. |
 | A download stops with "GarlicSaves' key service didn't answer in time" | The GarlicSaves consoles that work out the transfer keys were busy. Before the power prompt, Save Garage tries once more by itself; if that fails too, wait a minute and download again. Nothing is wrong with your PS5. Show details lists how long the key service took and why, for example no worker free or a worker that took too long. |

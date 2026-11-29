@@ -62,7 +62,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .mast-img.is-on { opacity: 1; }
 .mast-img.is-day { filter: var(--sg-dim-day); }
 .mast::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--sg-scrim-mast); pointer-events: none; }
-.mast-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sg-space-3) var(--sg-space-5); }
+.mast-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sg-space-3) var(--sg-space-5); min-width: 0; }   /* never wider than the band: the pills wrap */
 .brand { display: grid; gap: .3rem; justify-items: start; color: var(--sg-text-1); text-decoration: none; border-radius: var(--sg-radius-sm); }
 .brand img { display: block; height: 30px; width: auto; }
 .brand-sub { font-size: var(--sg-text-label); color: var(--sg-text-2); text-shadow: 0 1px 6px rgb(10 5 20 / .9); }
@@ -89,6 +89,17 @@ button { -webkit-tap-highlight-color: transparent; }
 .lang select option { background: var(--sg-surface-2); color: var(--sg-text-1); }
 [dir="rtl"] .lang { padding: 0 .75rem 0 .3rem; }
 [dir="rtl"] .lang select { padding: .3rem .1rem .3rem 1.4rem; background-position: 10px 55%, 5px 55%; }
+/* Help, beside the language: a pill like it, lit while Help is open */
+.mast-pill {
+  position: relative; display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; padding-block: 0; padding-inline: .65rem .85rem; border-radius: var(--sg-radius-pill);
+  background: rgb(16 15 39 / .72); border: 1px solid var(--sg-line-2); color: var(--sg-text-1); font-size: var(--sg-text-label); font-weight: 600; cursor: pointer;
+  transition: border-color var(--sg-dur-fast) var(--sg-ease-out), background-color var(--sg-dur-fast) var(--sg-ease-out);
+}
+.mast-pill::after { content: ""; position: absolute; inset: -6px -3px; }   /* a 44px hit area */
+.mast-pill .icon { width: 1rem; height: 1rem; color: var(--sg-text-2); }
+@media (hover: hover) and (pointer: fine) { .mast-pill:hover { border-color: rgb(255 255 255 / .36); background: rgb(37 33 66 / .86); } }
+.mast-pill[aria-current="page"] { border-color: var(--sg-coral); box-shadow: 0 0 0 1px rgb(253 93 98 / .3), 0 0 14px -3px rgb(250 40 137 / .7); }
+.mast-pill[aria-current="page"] .icon { color: var(--sg-text-accent); }
 
 /* the six steps on the horizon: a 2px tube, lit up to the current step, with the sun on it */
 .route { position: relative; padding-bottom: 1.35rem; }
@@ -797,6 +808,83 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
 .credit-list .by { color: var(--sg-text-3); overflow-wrap: anywhere; align-self: start; }
 .credit-list .by em { font-style: normal; color: var(--sg-text-2); }
 
+/* ================================================================ help: answers for each step, built in (issue #31) */
+.help { display: grid; gap: var(--sg-space-6); align-items: start; }
+.help-toc ol { display: flex; flex-wrap: wrap; gap: var(--sg-space-2); margin: 0; padding: 0; list-style: none; }
+.help-toc a {
+  display: inline-flex; align-items: center; gap: .55rem; min-height: var(--sg-control-h-sm); padding-block: .3rem; padding-inline: .55rem .95rem; border-radius: var(--sg-radius-pill);
+  border: 1px solid var(--sg-line-2); background: var(--sg-surface-1); color: var(--sg-text-2); font-size: var(--sg-text-small); font-weight: 600; text-decoration: none;
+  transition: color var(--sg-dur-fast) var(--sg-ease-out), border-color var(--sg-dur-fast) var(--sg-ease-out), background-color var(--sg-dur-fast) var(--sg-ease-out);
+}
+.help-toc a .icon { width: 1.05rem; height: 1.05rem; color: var(--sg-text-3); }
+@media (hover: hover) and (pointer: fine) { .help-toc a:hover { color: var(--sg-text-1); border-color: rgb(255 255 255 / .3); background: var(--sg-surface-2); } }
+.help-groups { display: grid; gap: var(--sg-space-7); min-width: 0; }
+.help-group { display: grid; gap: var(--sg-space-4); scroll-margin-top: var(--sg-space-5); }
+.help-group > h2 { display: flex; align-items: center; gap: var(--sg-space-4); font-size: calc(var(--sg-display-scale) * var(--sg-text-h3)); border-radius: var(--sg-radius-sm); }
+.help-group > h2:focus { outline: none; }
+.help-group > h2:focus-visible { outline: 2px solid var(--sg-focus); outline-offset: 3px; }
+.help-group > h2 .porthole { width: 2.75rem; height: 2.75rem; border-width: 1.5px; color: var(--sg-text-2); }
+.help-group > h2 .porthole .icon { width: 1.25rem; height: 1.25rem; }
+/* each answer is a real <details>: the question, a chevron, and the answer under it */
+.qa-list { border-radius: var(--sg-radius-lg); background: var(--sg-surface-1); border: 1px solid var(--sg-line-2); box-shadow: var(--sg-elev-1); }
+.qa { scroll-margin-top: var(--sg-space-5); }
+.qa + .qa { border-top: 1px solid var(--sg-line-1); }
+.qa > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sg-space-4); min-height: 3.25rem; padding: .8rem var(--sg-space-5);
+  list-style: none; cursor: pointer; font-weight: 600; line-height: var(--sg-leading-ui); border-radius: var(--sg-radius-lg); overflow-wrap: anywhere;
+  transition: background-color var(--sg-dur-fast) var(--sg-ease-out);
+}
+.qa > summary::-webkit-details-marker { display: none; }
+.qa > summary .icon { width: 1.1rem; height: 1.1rem; color: var(--sg-text-3); transition: transform var(--sg-dur-base) var(--sg-ease-out), color var(--sg-dur-fast); }
+.qa[open] > summary .icon { transform: rotate(180deg); color: var(--sg-text-accent); }
+@media (hover: hover) and (pointer: fine) { .qa > summary:hover { background: rgb(255 255 255 / .035); } .qa > summary:hover .icon { color: var(--sg-text-1); } }
+.qa-q { min-width: 0; text-wrap: pretty; hyphens: auto; }
+.qa-q q { quotes: auto; }   /* the reader's own quotation marks, from the page's lang */
+:lang(ar) .qa-q q { quotes: "«" "»"; }   /* as the Arabic text quotes the app's words */
+.qa-a { display: grid; gap: var(--sg-space-3); padding: 0 var(--sg-space-5) var(--sg-space-5); color: var(--sg-text-2); max-width: calc(var(--sg-measure) + 2 * var(--sg-space-5)); }
+.qa-a > * { margin: 0; min-width: 0; }
+.qa-a strong { color: var(--sg-text-1); }
+.qa-a .path { color: var(--sg-text-2); font-size: var(--sg-text-small); }
+.qa-a .how { gap: var(--sg-space-4); margin-block: var(--sg-space-1); }
+.qa-a .how .path { display: grid; gap: var(--sg-space-2); }
+.qa-a .how .path > * { margin: 0; min-width: 0; }
+.os-steps { display: grid; gap: .45rem; margin: 0; }
+.os-steps > div { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: .15rem var(--sg-space-3); }
+.os-steps dt { font-weight: 600; color: var(--sg-text-1); }
+.os-steps dd { margin: 0; }
+/* a command to copy, left to right in every language */
+.codebox { border-radius: var(--sg-radius-md); background: var(--sg-surface-sunken); border: 1px solid var(--sg-line-2); }
+.codebox-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sg-space-3); min-height: 2.75rem; padding-block: .2rem; padding-inline: .9rem .35rem;
+  border-bottom: 1px solid var(--sg-line-1); color: var(--sg-text-3); font-size: var(--sg-text-label); }
+.codebox pre { margin: 0; padding: .75rem .9rem .85rem; color: var(--sg-text-1); font: .8125rem/1.6 var(--sg-font-mono); text-align: left;
+  white-space: pre-wrap; word-break: break-all; }   /* long lines wrap at the box's edge, as a terminal shows them, not at the hyphens of a command's options */
+.help-more { margin-top: calc(-1 * var(--sg-space-3)); }
+.help-more a { overflow-wrap: anywhere; }
+/* a Help link: on errors, and "More help" in the send-back callouts */
+.help-link { position: relative; display: inline-flex; align-items: center; gap: .4rem; }
+.help-link .icon { width: 1rem; height: 1rem; }
+.help-link::after { content: ""; position: absolute; inset: -.75rem -.4rem; }   /* a 44px hit area */
+.callout .row { margin-top: .55rem; }
+/* the upload sits at "PS5 connected": the checklist under the job box. Its slot stays in the page (a live region) and
+   takes no room while empty. */
+.stall-slot:empty { position: absolute; }
+.callout.stall { animation: sg-rise var(--sg-dur-medium) var(--sg-ease-out); }
+.callout.stall ol { display: grid; gap: .25rem; margin: .45rem 0 0; padding-inline-start: 1.35rem; }
+.callout.stall li { padding-inline-start: .15rem; }
+.callout.stall ol + div { margin-top: .5rem; }
+.callout.stall li::marker { color: var(--sg-sign-yellow-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (min-width: 1100px) {
+  .help { grid-template-columns: 17rem minmax(0, 1fr); gap: var(--sg-space-7); }
+  .help-toc { position: sticky; top: var(--sg-space-5); }
+  .help-toc ol { flex-direction: column; }
+  .help-toc a { display: flex; }
+}
+@media (max-width: 600px) {
+  .qa > summary { padding-inline: var(--sg-space-4); }
+  .qa-a { padding-inline: var(--sg-space-4); }
+  .os-steps > div { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ================================================================ responsive */
 @media (max-width: 1100px) {
   .money-top { grid-template-columns: 1fr; }
@@ -808,7 +896,7 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
   .caps dd.r { grid-column: 2; grid-row: 3; justify-self: start; margin-top: .2rem; }
   .step:not(.current) { font-size: 0; gap: 0; padding-inline: .2rem; }
   .step:not(.current) .n { font-size: .8125rem; }
-  .step.current { position: relative; z-index: 1; }
+  .step.current { position: relative; z-index: 1; white-space: normal; }   /* a long label (ru: Отправить обратно) wraps rather than widen the band */
   .steps { grid-template-columns: none; display: flex; }
   .steps li { flex: 1 1 0; }
   .steps li:has(.current) { flex: 0 1 auto; }
@@ -825,8 +913,9 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
 @media (max-width: 600px) {
   :root { --sg-round-btn: 3.5rem; --sg-ring-size: 4rem; }
   .mast { gap: var(--sg-space-5); padding-top: var(--sg-space-4); }
-  .mast-row { flex-direction: column; }
+  .mast-row { flex-direction: column; position: relative; }
   .mast-side { justify-content: flex-start; }
+  .mast-pill { position: absolute; top: 0; inset-inline-end: 0; }   /* Help sits in the corner by the wordmark, so the pills keep one row */
   .status { justify-content: flex-start; }
   .status .pill:not(:first-child) { display: none; }
   .sections { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sg-space-3) var(--sg-space-1); }
@@ -865,6 +954,8 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
   .skel i { animation: none; }
   .mast-img { transform: none; }
   main.is-entering { animation: none; }
+  .callout.stall { animation: none; }
+  .qa > summary .icon { transition: none; }
 }
 
 .service-queue { margin-top: 12px; border-top: 1px solid var(--hairline); padding-top: 10px; font: 14px/1.45 var(--body); }
