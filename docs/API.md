@@ -17,6 +17,7 @@ The whole app state, polled about once a second by the UI.
   "console": {"host": "192.168.1.20", "name": "PS5", "hostId": "AABBCCDDEEFF", "firmware": "14230000", "sameSubnet": true} | null,
   "paired": true,
   "network": {"ok": true, "proxy": false} | null,     // set after POST /api/network
+  "reuseSummary": {"localGroup": true, "sourceDate": "20261128-120000", "decrypted": 1, "total": 2},
   "hasSession": true,                                 // a save has been downloaded
   "readyToUpload": false,                             // edits are saved and waiting to be sent
   "slots": [{
@@ -149,15 +150,6 @@ off, and those caps and flags are read-only themselves; the skill slots of a cha
 slot 24 to 100; an armour part's fArmour goes up to its fMaxArmour, and fMaxArmour up to 150. FogOfWar is read-only
 (the World tab reveals the map), and so is ScriptCharacterPhysique (the World tab sets the levels in it).
 
-## Download reuse
-
-A download fetches fresh images unless the client explicitly sends a boolean `reuse: true`.
-With this option, the source download date is returned in `reuseSummary.sourceDate`.
-Returning a save invalidates matching download markers. Reused sessions are never automatically restored.
-The versioned per-slot and signed-image caches live under the console data folder, with hashed account paths,
-private directories (0700 on POSIX), and a 512 MiB file budget per cache. Old caches may be removed while
-the application is closed. Original backups live separately.
-
 ## POST endpoints
 
 | Path | Body | What it does |
@@ -166,7 +158,7 @@ the application is closed. Original backups live separately.
 | `/api/discover` | none | Searches the network for PS5 consoles |
 | `/api/console` | `{"host": "192.168.1.20"}` | Selects a console |
 | `/api/pair` | none | Starts pairing (once per console) |
-| `/api/download` | none | Downloads, backs up and decrypts the GTA VI saves |
+| `/api/download` | optional `{"reuse": true}` | Downloads, backs up and decrypts the GTA VI saves |
 | `/api/choose-account` | `{"owner": "<account id>"}` | Answers the download's question when several PS5 accounts have a GTA VI save: while the job's stage is `choose_account`, `job.accounts` lists `{id, name, saves}` and only those ids are accepted |
 | `/api/stunt-edits` | `{"file": "…", "groups": ["jumps", "base", "bridges"]}` | The stat edits that mark those stunt types found and completed, for the page to add to `stats` |
 | `/api/preview` | `{"file": "…", "stats": [...], "completion": {...}, "guns": {...}}` | Works out the 100% checklist as it would be after these edits, without writing anything: `{"ok": true, "overall": {...}, "lines": [{key, value, of, percent, done}]}`, or `{"ok": false, "failed": [part names]}` naming the parts that fail on this save (`guns` among them) |
@@ -174,6 +166,12 @@ the application is closed. Original backups live separately.
 | `/api/patch-many` | `{"items": [{"slot": "…", "money": [...], …}, …]}` | Saves several saves' edits in one job, one save after the other (at most 32, each save once). Each item is what `/api/patch` takes. While it runs, `job.slotFile`, `job.slotIndex` and `job.slotCount` say which save it is on. A save whose edits change nothing is passed over; any other refusal stops the job there (its `detail` ends with `(save n of N: file)`), and the saves before it stay saved |
 | `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet, at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, and guns only the ones that save offers. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, and a part it refuses is left out, named in `skipped` with the reason |
 | `/api/restore` | none | Puts the original saves back, ready to send |
+| `/api/local-open?name=…` | Raw decrypted JSAV, up to 32 MiB | Open a manual slot or autosave offline |
+| `/api/local-reopen` | `{"id":"…"}` | Reopen a saved local edit |
+| `/api/local-close` | `{"selectionId":"…"}` | Close the offline editor |
+| `/api/open-history` | `{"session":"…"}` | Open an original download or recovery ID from local history |
+| `/api/open-backup-slot` | `{"backup":"…","name":"…"}` | Open a decrypted slot from an indexed backup |
+| `/api/recover-slot?file=…&source=…&selectionId=…` | Raw decrypted JSAV | Start a `recover` job for the selected destination |
 | `/api/upload` | none | Starts sending the save back to the PS5 |
 | `/api/cancel` | none | Stops the current task |
 | `/api/quit` | none | Closes Save Garage (refused while a transfer is running) |
@@ -198,6 +196,15 @@ GarlicSaves and are refused with `not_signed_in` until Save Garage is signed in.
 During send-back, `waiting_receipts` allows cancellation while the last file receipts arrive (120 seconds of inactivity).
 A close before any file arrives keeps the job waiting with the `upload_no_files_yet` hint.
 A partial or mismatched set of files fails with `upload_incomplete`.
+
+### Download reuse
+
+A download fetches fresh images unless the client explicitly sends a boolean `reuse: true`.
+With this option, the source download date is returned in `reuseSummary.sourceDate`.
+Before sending, the editor tries to remove every prior download marker for the console. Reused sessions are never automatically restored.
+The versioned per-slot and signed-image caches live under the console data folder, with hashed account paths,
+private directories (0700 on POSIX), and a 512 MiB file budget per cache. Old caches may be removed while
+the application is closed. Original backups live separately.
 
 ### Download errors
 
@@ -424,11 +431,18 @@ is no longer read.
 
 `GET /api/local-library` lists saved local edits. Reopen an entry with `POST /api/local-reopen` and its `id`. For a selected console, `GET /api/local-history` lists earlier downloads. `POST /api/open-history` takes the selected `session` and checks its local files before opening.
 
-`POST /api/download` accepts `{"reuse": false}` to force a new console transfer. Service-side work is skipped on validated local content matches. An actual return to the console still includes every retained slot.
 
 
 
-The offline library endpoints accept loopback clients only. GET /api/offline-backups lists downloads; pass ?backup=ID for its slot names. POST /api/open-backup-slot takes backup and name. GET /api/local-history includes sent session IDs. GET /api/state includes draftSession (stable across reopening a session) and snapshot.date, older, and sent. A recovery copy is stored under the original download’s recoveries directory and excluded from automatic restore. The local_saved stage means edits are written locally.
+
+The offline library endpoints accept loopback clients only. GET /api/offline-backups lists downloads; pass ?backup=ID for its slot names. POST /api/open-backup-slot takes backup and name. GET /api/local-history includes sent session IDs. GET /api/state includes draftSession (stable across reopening a session) and snapshot.date, older, and sent. A recovery copy is stored under the original download’s recoveries directory. The local_saved stage means edits are written locally.
+
+`GET /api/local-history` also lists `recoveries` with an opaque `id`, the original download `date` and a `created` Unix timestamp. The last selected recovery can reopen after restart. The three most recent copies per download are retained.
+
+`GET /api/state` includes `backupReady` (null during a job). Normal polls reuse hashes for unchanged files. Pass `?verifyBackup=1` for a fresh check. Before recovery or sending, both the working manifest and the original images are checked. Legacy downloads without original hashes establish their baseline from the original backups on first use. Undo verifies those backups independently before restoring the working copy.
+
+For recovery, `source` is the original filename (`SARC0000` through `SARC9999` or `memory.dat`). Moving between autosave and manual save requires explicit confirmation and `confirmTypeChange=1`. The destination keeps its mission title. Poll the `recover` job for completion. Errors include `invalid_recovery_file`, `incomplete_backup`, `recovery_import_failed` and `recovery_interrupted`.
+
 
 ## Updates
 

@@ -22,3 +22,5 @@ Changes made for Save Garage:
   (1.31.2, pull request #18).
 - Modules this app doesn't use (`dt_export_zip.py`, `dt_ftp_server.py`, `dt_save_editor.py`) and the `local_worker`
   and `ncdt_oracle` folders for jailbroken consoles are not included.
+
+The optional `reuse_save` hook in `poc/dt_backend.py` lets the download worker use a verified local entry when explicitly requested; otherwise the console supplies the files.

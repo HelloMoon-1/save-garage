@@ -1,4 +1,8 @@
 {
+"Recovered copy": "恢复副本",
+"Recovered copies": "恢复副本",
+"The destination keeps its original mission title on the PS5. Replace its story progress?": "PS5 会继续显示目标槽位原来的任务名称。要用所选文件替换这个槽位的剧情进度吗？",
+"Recovered slots keep their original mission titles on the PS5.": "回传后，PS5 上恢复的槽位仍显示该槽位原来的任务名称。",
 "{0} other file": "另有 {0} 个文件",
 "{0} other files": "另有 {0} 个文件",
 "edited": "已修改",

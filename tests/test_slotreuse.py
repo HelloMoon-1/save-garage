@@ -51,7 +51,27 @@ class SaveReuseTests(unittest.TestCase):
             saved.write_bytes(b'other')
             self.assertFalse(slotreuse.cached_dec(cache, saved, root / 'miss'))
 
-    def test_download_checks_local_hash_timestamp_and_return_barrier(self):
+    def test_incomplete_service_result_is_not_cached(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'image').write_bytes(b'img')
+            (root / 'dec').mkdir()
+            slotreuse.remember_pair(root / 'cache', root / 'image', root / 'dec', 'user')
+            self.assertFalse((root / 'cache').exists())
+            cached = root / 'cache' / slotreuse.digest(root / 'image') / 'dec'
+            cached.mkdir(parents=True)
+            (cached.parent / 'proof').write_text(slotreuse.tree_hash(cached))
+            self.assertFalse(slotreuse.cached_dec(root / 'cache', root / 'image', root / 'out'))
+
+    def test_marker_cleanup_is_best_effort(self):
+        with TemporaryDirectory() as tmp:
+            marker = Path(tmp) / '20261128-000000/orig/download.json'
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            with patch.object(Path, 'unlink', side_effect=PermissionError):
+                slotreuse.invalidate_group(Path(tmp))
+
+    def test_download_checks_local_hash_timestamp_and_marker_invalidation(self):
         owner, title = '00000001', 'PPSA01547'
         path = '/user/home/' + owner + '/savedata_prospero/' + title + '/'
         with TemporaryDirectory() as tmp:
@@ -72,8 +92,7 @@ class SaveReuseTests(unittest.TestCase):
                 image.write_bytes(b'bad')
                 self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
                 image.write_bytes(b'abc')
-                (orig.parent / 'lib/Saves' / owner / title).mkdir(parents=True)
-                slotreuse.invalidate_group(sessions, owner, title)
+                slotreuse.invalidate_group(sessions)
                 self.assertFalse(marker.exists())
                 self.assertFalse(slotreuse.reuse_entry(lib, 1, path))
                 marker.write_text(json.dumps({'version': 2, 'manifest': manifest, 'stamp': [100]}))

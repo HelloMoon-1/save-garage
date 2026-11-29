@@ -63,11 +63,50 @@ class RecoveryTests(unittest.TestCase):
         struct.pack_into('<I', overlap, 48, offset)
         with patch.object(app.money, 'scan'):
             app.validate_recovery(good, good)
-            for bad in (good[:-1], good[:20], good + b'junk', good.replace(b'{}', b'!!'), duplicate, overlap,
+            for bad in (good[:-1], good[:20], good + b'junk', good + bytes(18), good.replace(b'{}', b'!!'), duplicate, overlap,
                         good[:4] + b'XXXX' + good[8:]):
                 with self.subTest(length=len(bad)), self.assertRaises(app.Fail) as failure:
                     app.validate_recovery(bytes(bad), good)
                 self.assertEqual(failure.exception.code, 'invalid_recovery_file')
+
+    def test_legacy_edited_backup_and_manifest_sidecar(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = Path(folder)
+            live = session / 'lib/Saves/user/title'
+            orig = session / 'orig'
+            meta = session / 'lib/Transfer-Metadata'
+            for path in (live, orig, meta):
+                path.mkdir(parents=True)
+            slot, side = 'sdimg_SAVEDATASARC0000', 'sce_bu_info.bin'
+            (orig / slot).write_bytes(b'old')
+            (live / slot).write_bytes(b'new')
+            (live / side).write_bytes(b'side')
+            files = [{'file': p.name, 'size': p.stat().st_size, 'sha256': app.backup_digest(p)}
+                     for p in live.iterdir()]
+            (meta / 'manifest.json').write_text(json.dumps({'4': {'files': files}}))
+            def ready(**opts):
+                return app.backup_ready(session, 'user', 'title', 4, **opts)
+            self.assertTrue(ready())
+            self.assertEqual((orig / side).read_bytes(), b'side')
+            hashes = orig / 'hashes.json'
+            hashes.write_text(json.dumps({slot: app.backup_digest(orig / slot)}))
+            self.assertTrue(ready())
+            (live / slot).write_bytes(b'bad')
+            self.assertFalse(ready())
+            self.assertTrue(ready(originals_only=True))
+            (orig / slot).write_bytes(b'bad')
+            self.assertFalse(ready(originals_only=True))
+
+    def test_recovery_picker_only_accepts_indexed_copies(self):
+        with tempfile.TemporaryDirectory() as folder:
+            original = Path(folder) / '20261125-175836'
+            copy = original / 'recoveries' / ('a' * 24)
+            (copy / 'before-recovery').mkdir(parents=True)
+            (copy / 'lib').mkdir()
+            history = {original.name: original}
+            self.assertEqual(app.resolve_recovery(app.recovery_key(copy), history), copy)
+            self.assertIsNone(app.resolve_recovery(original.name + '/../../other', history))
+            self.assertIsNone(app.resolve_recovery(original.name + '/' + 'b' * 24, history))
 
     def test_preflight_checks_hidden_files_and_original_sizes(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -43,23 +43,13 @@ def remember_download(sess, entry, owner, title):
         (sess / 'orig/download.json').write_text(json.dumps({'version': 2, 'stamp': stamp, 'manifest': manifest}), 'utf-8')
 
 
-def invalidate_group(sessions, owner, title):
+def invalidate_group(sessions):
+    """Forget earlier whole-download matches before sending, even for incomplete sessions."""
     for marker in sessions.glob('????????-??????/orig/download.json'):
-        if (marker.parents[1] / 'lib/Saves' / owner / title).is_dir():
-            # Keep the original digests used to verify old backups before dropping reuse metadata.
-            hashes_path = marker.parent / 'hashes.json'
-            if not hashes_path.exists():
-                try:
-                    entries = json.loads(marker.read_text('utf-8'))['manifest']
-                    rows = [row for key, entry in entries.items() if key.isdigit() for row in entry['files']]
-                    hashes = {row['file']: row['sha256'] for row in rows}
-                    if hashes and set(hashes) == {p.name for p in marker.parent.glob('sdimg_*')}:
-                        with tempfile.NamedTemporaryFile(mode='w', dir=marker.parent, delete=False) as fp:
-                            json.dump(hashes, fp)
-                        os.replace(fp.name, hashes_path)
-                except (ValueError, KeyError, TypeError):
-                    pass
-            marker.unlink(missing_ok=True)
+        try:
+            marker.unlink()
+        except OSError:
+            pass
 
 
 def private_dir(path):
@@ -79,8 +69,11 @@ def cache_scope(console, kind, *parts):
         path = path / part
         if os.name != 'posix' or path.is_symlink() or not path.is_dir():
             break
-        if (path.stat().st_mode & 0o777) != 0o700:
-            path.chmod(0o700)
+        try:
+            if (path.stat().st_mode & 0o777) != 0o700:
+                path.chmod(0o700)
+        except OSError:
+            break
     return target
 
 
@@ -163,6 +156,8 @@ def scope(console, owner, title, name):
 
 
 def remember_pair(cache, image, folder, account):
+    if not (folder / 'chives.dat').is_file():
+        return
     encrypted = digest(image)
     plain = tree_hash(folder)
     private_dir(cache)
@@ -193,7 +188,7 @@ def remember_pair(cache, image, folder, account):
 def cached_dec(cache, image, dest):
     key = digest(image)
     folder = cache / key / 'dec'
-    if not folder.is_dir() or not (folder.parent / 'proof').is_file() or dest.exists():
+    if not (folder / 'chives.dat').is_file() or not (folder.parent / 'proof').is_file() or dest.exists():
         return False
     if tree_hash(folder) != (folder.parent / 'proof').read_text('ascii'):
         return False
@@ -206,6 +201,8 @@ def cached_dec(cache, image, dest):
 
 
 def cached_image(cache, folder, account):
+    if not (folder / 'chives.dat').is_file():
+        return None
     plain = tree_hash(folder)
     index = cache / (account_key(account) + '-' + plain)
     if index.is_file():
