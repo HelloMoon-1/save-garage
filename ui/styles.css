@@ -275,6 +275,15 @@ details.log pre { max-height: 220px; overflow: auto; background: var(--field); p
 .review { max-height: 40vh; overflow: auto; flex-basis: 100%; margin: 0; padding: 0; list-style: none; font-size: 14px; }
 .review li { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; border-bottom: 1px solid var(--hairline); }
 .review li span:last-child { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* copying this save's edits to other saves (issue #27) */
+.copy-panel { flex-basis: 100%; display: grid; gap: 10px; padding: 12px 14px; border-radius: var(--r-panel); background: var(--dusk-2); border: 1px solid var(--hairline); }
+.copy-panel p { margin: 0; max-width: 80ch; color: var(--text-2); font-size: 14px; }
+.copy-panel p strong { color: var(--text); font-weight: 600; }
+.copy-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 12px; max-height: 32vh; overflow: auto; }
+.copy-to { display: flex; gap: 10px; align-items: baseline; padding: 5px 8px; border-radius: var(--r-input); cursor: pointer; }
+.copy-to:hover { background: var(--dusk-3); }
+.copy-to input { align-self: center; }
+.copy-to .k { flex: none; color: var(--text-2); font-size: 13px; font-weight: 600; min-width: 8ch; }
 
 /* ---------- "edits saved" banner: the one big moment ---------- */
 .passed { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(12, 8, 18, .55); cursor: pointer; animation: fade-in .2s ease-out; }

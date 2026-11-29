@@ -25,12 +25,12 @@ your browser, and the PS5 takes it back the same way.
 
 | | What | Status |
 |---|---|---|
-| **Money** | Bank account, Family Savings and cash for Lucia and Jason. Family Savings goes up to about $2,000,000. The bank goes up to what its own money boxes hold at your point in the story, because shops spend from those. An experimental option goes past them with $85,000 stacks, up to about $230 million, but the game may not let you spend that money. Cash goes up to $20,000. | Tested on PS5; the $85,000 stacks are experimental, and a player couldn't spend them (issue #8) |
+| **Money** | Bank account, Family Savings and cash for Lucia and Jason. Family Savings goes up to about $2,000,000. The bank goes up to what its own money boxes hold at your point in the story, because shops spend from those. An experimental option goes past them with up to 100 extra $85,000 stacks (about $8.7 million in all), but the game may not let you spend that money. Cash goes up to $20,000. | Tested on PS5; the $85,000 stacks are experimental, and a player couldn't spend them (issue #8) |
 | **Ammo** | Every ammo type each character is carrying, named the way the game names it, with one click to refill to a full load (for example 300 assault rifle rounds), the most the game keeps; where the full load isn't known yet (grenades, sticky bombs, RPG and speargun ammo), up to 9,999. Also lists the weapons each character carries, and adds guns a character doesn't have yet: 15 for Lucia plus the grenade and sticky bomb, and 16 for Jason, each with the kit and default parts the game gives a gun you buy. | Ammo tested on PS5: the game keeps up to a full load and cuts larger amounts back to it. Adding guns tested on PS5: they show up in the loadout, as bought guns do |
 | **Stats** | 90 stats named the way the game's own stats screens name them: 100% completion, time played, health, stamina and focus overpowers and buffs, distance, money earned, wanted stars, kills, shots fired, vehicles stolen, fish caught and more. Each one has a sensible maximum: the game's own total where there is one (130 stunt jumps, 80 challenges, 8 vaults), otherwise a cap far above a long playthrough. Times stop at 596 hours per character, because the game's clock wraps past about 1,193 hours for both together. | Tested on PS5, except distances and the story and styles percentages; a PS5 showed 9,999 hours as 454 |
 | **Trophy counters** | Stunts, challenges, discoverables, collectibles, collectible cards and vaults robbed. | Tested on PS5 |
 | **Completion** | Marks every stunt done (jumps, base jumps, under-the-bridge flights and knife flights), discovers every animal and seen weapon in the compendium and every kind of shop and place on the map, completes challenges by category, adds all 8 gym memberships, completes the meditation spots, marks every robbery location and vault fully hit, records the fencing still missing, completes races, ranges, video games, pool, mini golf, drone trials and Bret's decks, scores all 100 basketball hoops, fills the vehicle compendium to 200 base models and marks every collectible card, luxury watch and identified magazine found (book swaps, magazine styles and cocaine flamingos as experimental options), each with the counters the 100% checklist reads, then works out the 100% figure the way the game does. Shows the game's whole 100% checklist, what each line can be set to, and the new 100% figure before you save. Also lists the game's cheats, with what each does, how the game says to unlock it and whether this save has it. | A save with every option loads and plays on PS5; gym memberships, map discoveries, meditation and fencing confirmed in game, the rest not checked yet; unlocking cheats didn't work on a PS5, so it's off |
-| **World** | The time of day (the date stays the same), health up to overpowered, and full armour for both characters. Reveals the map: clears the fog of war from the regions known so far, about 722 of the map's 889. For Lucia and Jason: fills the special meter, raises the skills (to 60, the most the game itself wrote, to 99, or to a value you pick; never lowered), sets the criminal profile, sets the strength (1 to 5), cardio and focus (1 to 4) levels, and puts on a vest a character owns but isn't wearing. Sets their relationship within the limits the story allows at that point. | Not tested yet; skills, criminal profile, levels, vest and relationship are experimental |
+| **World** | The time of day (the date stays the same), health up to overpowered, and full armour for both characters. Reveals the map: clears the fog of war from the regions known so far, about 722 of the map's 889. For Lucia and Jason: fills the special meter, raises the skills (to 60, the most the game itself wrote, to 99, or to a value you pick; never lowered), sets the criminal profile, sets the strength (1 to 5), cardio and focus (1 to 4) levels, sets the health, stamina, melee and focus bars (0 to 100), and puts on a vest a character owns but isn't wearing. Sets their relationship within the limits the story allows at that point. | Not tested yet; skills, criminal profile, levels, vest and relationship are experimental. The four bars were checked on a PS5 |
 | **All stats** | Every one of the 23,760 stats in the save, searchable, with the game's own wording for the stats it shows and recovered names for most of the rest. Where a real name is still unknown, a plain description of what the stat holds is shown instead, so 99% of the rows in a full-story save read as words. | Can break your save |
 | **Save data** | Every section of the save, with names for 64 of the 82 sections and 610 of the 843 keys. Values that are the ID of a known item, stat, place, mission, news article or social media post show its name or opening words. Any number or true/false value can be changed; text, the story flow, heists, vehicle records and the map's fog stay read-only, and the fields the World tab edits keep to its limits. | Can break your save |
 | **Trophies** | Not editable. The Trophies page in the app explains what a save edit can and can't do for them. | |
@@ -56,8 +56,9 @@ your original save, and the original is backed up on your computer before anythi
    - **Windows:** unzip `MoonSlot-…-windows-x64.zip` and double-click **Start MoonSlot.bat**. Everything it
      needs is inside the folder. If SmartScreen appears, click More info, then Run anyway. When Windows Firewall asks
      about Python, allow it on private networks: the PS5 needs to reach your PC.
-   - **Mac:** unzip `MoonSlot-…-macos.zip` and double-click **Start MoonSlot.command**. The first time, right-click
-     it and choose Open. It needs Python 3.9 or newer ([python.org](https://www.python.org/downloads/macos/)) and sets
+   - **Mac:** unzip `MoonSlot-…-macos.zip` and double-click **Start MoonSlot.command**. The first time, macOS blocks it:
+     open System Settings, then Privacy & Security, and click Open Anyway (on macOS 14 and older, right-click it and
+     choose Open instead). It needs Python 3.9 or newer ([python.org](https://www.python.org/downloads/macos/)) and sets
      itself up on the first start. Allow access to devices on your local network when asked.
    - **Linux:** unpack `MoonSlot-…-linux-x64.tar.gz` and run `./MoonSlot --open`. See [Linux notes](#linux-notes).
 2. **Connect.** Click Find my PS5, or type its IP address.
@@ -73,6 +74,9 @@ your original save, and the original is backed up on your computer before anythi
    account on the PS5 has a GTA VI save, the app asks which account's save to edit; pick one straight away, while the
    PS5 waits in transfer mode.
 6. **Edit.** Pick a save (the autosave is what Continue loads), change what you want and click Save edits.
+   Each save keeps its own values, and the game starts on the autosave. To have the same edits in other saves,
+   click **Copy to other saves**, tick them and click Copy edits, then save them all in one go. Each edit goes
+   to the same thing in each save, up to what that save allows.
 7. **Send back.** Delete the GTA VI save on the PS5 (it won't overwrite an existing one): Settings, then Saved
    Data and Game/App Settings, then Saved Data (PS5), then Console Storage, then Delete. Then click Send save to
    PS5 and on the PS5 open Data Transfer, pick **Save Garage** and choose Start Transfer.
@@ -209,6 +213,9 @@ backups or GarlicSaves sign-in.
   boxes the game itself uses for savings goals. The bank stays within its own boxes, because shops only spend money
   from those: versions before 1.24.0 put extra money in Family Savings boxes under the bank, which BuckMe showed but
   shops couldn't spend (issue #3). Editing the bank again, or **Make it spendable** on the Money tab, moves it back.
+  Those boxes also raise BuckMe's limit by up to $1,900,000, even when empty, because the game counts every box under
+  the account (issue #19). Since 1.33.1 the Money tab says so, and **Fix the BuckMe limit** takes them out of the bank
+  so the limit is the game's own again (**Make it spendable** does that too). Not tested on a PS5 yet.
   Past its boxes, the bank can also take $85,000 stacks under its $85,000 box, which BuckMe shows in the balance.
   Versions 1.26.0 to 1.30.0 put anything past the boxes in such stacks, but they may not be spendable: a player on
   1.30.0 with about $2,000,000 in the bank couldn't make a $150,000 phone payment (issue #8). Since 1.30.1 the stacks
@@ -245,6 +252,10 @@ backups or GarlicSaves sign-in.
   character's physique record, and the copy in the stats alone doesn't last: the game reads the other one when the save
   loads (found by ShujiJaeger, HelloMoon-1/save-garage#4). Save Garage sets both, and a level it changes starts from
   the beginning of that level. Not tested on a PS5 yet.
+- **The four bars (health, stamina, melee and focus capacity) were checked on a PS5.** Each is kept in four places (two
+  attribute slots, plus the stats' points and rank); Save Garage sets all four to the same value, up to 100. A save
+  edited to 100 kept those values after the game loaded it and wrote it back. This changes the length of the bar, not
+  the level above and not the special meter, which the game rewrites when it saves.
 - **Turn off PS Plus auto-sync for GTA VI** while you test an edited save, so it can't replace your cloud backup.
 - **Trophies can't be written by a save editor.** Spending money you added still unlocks money trophies the normal way.
   Trophy-hunting sites such as PSNProfiles may flag trophies earned with a save editor.

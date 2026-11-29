@@ -27,7 +27,7 @@ else:
 DATA = APP_SUPPORT / 'MoonSlot' if DESKTOP else ROOT / 'data'
 # GarlicTransfer (Electron) user-data folder, used to reuse a pairing it already made.
 GT_DIR = Path.home() / 'Library' / 'Application Support' / 'garlic-transfer' if MAC else Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
-VERSION = '1.32.3'
+VERSION = '1.34.0'
 MAX_RECOVERY = 32 * 1024 * 1024
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
@@ -38,8 +38,8 @@ ALLOW_NETS = [ipaddress.ip_network(n.strip(), strict=False) for n in os.environ.
 OK_HOSTS = ['127.0.0.1', 'localhost'] + ([BIND] if BIND not in ('', '0.0.0.0', '127.0.0.1', 'localhost') else [])
 GTA_TITLES = ['PPSA01547', 'PPSA38500', 'PPSA29660']   # GTA VI title IDs (regions); PPSA29660: GarlicSaves treats it as GTA VI too
 # the World tab's edits: world.py (time, health, armour), player.py (each character and the relationship), levels.py
-# (strength, cardio and focus), fog.py (the map)
-WORLD_KEYS = ('time', 'health', 'armour', 'lucia', 'jason', 'relationship', 'levels', 'fog')
+# (strength, cardio and focus), growth.py (the four capacity bars), fog.py (the map)
+WORLD_KEYS = ('time', 'health', 'armour', 'lucia', 'jason', 'relationship', 'levels', 'growth', 'fog')
 NOWIN = 0x08000000 if os.name == 'nt' else 0
 PY = sys.executable
 LAST_SEEN = {'t': time.time()}
@@ -268,7 +268,7 @@ def start_job(kind, fn):
         if JOB['status'] == 'running' or RESTART.is_set():      # nothing new starts while Save Garage restarts
             raise Fail('busy')
         JOB.update(id=JOB['id'] + 1, kind=kind, status='running', stage='starting', needPower=False, progress=None, error=None, hint=None, accounts=None,
-                   wait=None, log=[])
+                   wait=None, log=[], slotFile=None, slotIndex=None, slotCount=None)
         JOB_STARTED = time.monotonic()
         SERVICE_SLOTS.clear()
         CANCEL.clear()
@@ -336,7 +336,7 @@ def run_tool(args, timeout=120):
 # was cancelled or replaced changes nothing when it ends.
 SIGNIN = {'run': 0, 'status': 'idle', 'code': None, 'link': None, 'until': None, 'error': None, 'http': None, 'stop': None}
 # the jobs that go through GarlicSaves (the key relay, decrypt, encrypt): refused with not_signed_in without a key
-NEEDS_SIGNIN = ('/api/pair', '/api/download', '/api/resume-download', '/api/patch', '/api/upload')
+NEEDS_SIGNIN = ('/api/pair', '/api/download', '/api/resume-download', '/api/patch', '/api/patch-many', '/api/upload')
 
 
 def signin_start():
@@ -1446,6 +1446,58 @@ def resume_download():
     stage('ready')
 
 
+def patch_edits(body):
+    """The edits of a /api/patch body (or one item of /api/patch-many) in the form savedit.apply takes; ValueError for a
+    malformed one."""
+    if not isinstance(body, dict):
+        raise ValueError('edits must be an object')
+    edits = {'money': body.get('money', body.get('changes')) or [], 'ammo': body.get('ammo') or [], 'stats': body.get('stats') or []}
+    if not all(isinstance(v, list) for v in edits.values()):
+        raise ValueError('edits must be lists')
+    if any(isinstance(c, dict) and not isinstance(c.get('stacks', False), bool) for c in edits['money']):
+        raise ValueError('stacks must be true or false')    # the bank's opt-in to its extra 85,000 stacks
+    if any(isinstance(c, dict) and not isinstance(c.get('repair', False), bool) for c in edits['money']):
+        raise ValueError('repair must be true or false')    # the BuckMe limit fix (issue #19)
+    if body.get('completion'):
+        c = body['completion']
+        if not isinstance(c, dict):
+            raise ValueError('completion must be an object')
+        edits['completion'] = {k: c[k] for k in savedit.COMPLETION_KEYS if c.get(k)}
+    if body.get('guns'):
+        if not isinstance(body['guns'], dict):
+            raise ValueError('guns must be an object')
+        edits['guns'] = body['guns']
+    if body.get('raw'):
+        if not isinstance(body['raw'], list):
+            raise ValueError('raw must be a list')
+        edits['raw'] = body['raw']
+    if body.get('world'):
+        if not isinstance(body['world'], dict):
+            raise ValueError('world must be an object')
+        import world
+        allowed = set(WORLD_KEYS) | {f'{owner}_{field}' for owner in world.OWNERS for field in world.CAPACITY}
+        edits['world'] = {k: v for k, v in body['world'].items() if v is not None and (k in allowed or k.startswith('research_'))}
+    return edits
+
+
+def job_patch_many(items):
+    """Several saves' edits in one job, one after the other (issue #27). A save whose edits change nothing is passed over;
+    any other refusal stops the job there, and the saves before it stay saved."""
+    done = []
+    for n, (slot_file, edits) in enumerate(items, 1):
+        stage('patching', slotFile=slot_file, slotIndex=n, slotCount=len(items))
+        try:
+            job_patch(slot_file, edits)
+            done.append(slot_file)
+        except Fail as e:
+            if e.code == 'no_change':
+                continue
+            raise Fail(e.code, (e.detail + ' ' if e.detail else '') + '(save %d of %d: %s)' % (n, len(items), slot_file))
+    if not done:
+        raise Fail('no_change')
+    stage('ready_to_upload', slotFile=None, slotIndex=None, slotCount=None)
+
+
 def job_patch(slot_file, edits):
     """edits: what savedit.apply takes (money, ammo, stats, guns, completion, world, raw), always applied to the original slot."""
     sess = Path(STATE['session'])
@@ -1881,18 +1933,18 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, savebrowse.node(b, int(q['section'][0], 16), p, int((q.get('offset') or ['0'])[0]), 200))
             except Exception as e:
                 return self._send(400, {'error': 'bad_request', 'detail': repr(e)[:300]})
-        if path == '/api/world':                        # time of day, health and armour, the characters, their levels and the map
+        if path == '/api/world':                        # time of day, health and armour, the characters, levels, capacities and the map
             slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
             if not slot:
                 return self._send(404, {'error': 'no_slot'})
             try:
-                import world, player, levels, fog
+                import world, player, levels, growth, fog
                 b = slot_bytes(slot)
                 out = world.read(b)
             except Exception as e:
                 return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
             out['errors'] = {}
-            for key, mod in (('player', player), ('levels', levels), ('fog', fog)):   # each on its own: one that can't be read leaves the rest working
+            for key, mod in (('player', player), ('levels', levels), ('growth', growth), ('fog', fog)):   # each on its own: one that can't be read leaves the rest working
                 try:
                     out[key] = mod.read(b)
                 except Exception as e:
@@ -2069,33 +2121,34 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, completion_preview(slot, body))
             if path == '/api/patch':                   # every edit for one save in one request
                 slot = body['slot']
-                edits = {'money': body.get('money', body.get('changes')) or [], 'ammo': body.get('ammo') or [], 'stats': body.get('stats') or []}
-                if not all(isinstance(v, list) for v in edits.values()):
-                    raise ValueError('edits must be lists')
-                if any(isinstance(c, dict) and not isinstance(c.get('stacks', False), bool) for c in edits['money']):
-                    raise ValueError('stacks must be true or false')    # the bank's opt-in to its extra 85,000 stacks
-                if body.get('completion'):
-                    c = body['completion']
-                    if not isinstance(c, dict):
-                        raise ValueError('completion must be an object')
-                    edits['completion'] = {k: c[k] for k in savedit.COMPLETION_KEYS if c.get(k)}
-                if body.get('guns'):
-                    if not isinstance(body['guns'], dict):
-                        raise ValueError('guns must be an object')
-                    edits['guns'] = body['guns']
-                if body.get('raw'):
-                    if not isinstance(body['raw'], list):
-                        raise ValueError('raw must be a list')
-                    edits['raw'] = body['raw']
-                if body.get('world'):
-                    if not isinstance(body['world'], dict):
-                        raise ValueError('world must be an object')
-                    import world
-                    allowed = set(WORLD_KEYS)
-                    allowed.update(f'{owner}_{field}' for owner in world.OWNERS for field in world.CAPACITY)
-                    edits['world'] = {key: value for key, value in body['world'].items()
-                                      if value is not None and (key in allowed or key.startswith('research_'))}
+                edits = patch_edits(body)
                 return self._send(200, {'job': start_job('patch', lambda: job_patch(slot, edits))})
+            if path == '/api/patch-many':              # several saves in one job (issue #27): {"items": [{"slot": ..., edits}, ...]}
+                items = body.get('items') if isinstance(body, dict) else None
+                if not isinstance(items, list) or not items or len(items) > 32 or not all(isinstance(i, dict) and i.get('slot') for i in items):
+                    raise Fail('bad_request')
+                if any(not slot_by_file(i['slot']) for i in items) or len({i['slot'] for i in items}) != len(items):
+                    raise Fail('bad_slot')
+                todo = [(i['slot'], patch_edits(i)) for i in items]
+                return self._send(200, {'job': start_job('patch', lambda: job_patch_many(todo))})
+            if path == '/api/copy-edits':              # one save's edits matched to other saves (issue #27), nothing written
+                src = slot_by_file(body.get('from') or '') if STATE['session'] else None
+                to = body.get('to')
+                if not src or not isinstance(to, list) or not to or not all(isinstance(t, str) for t in to):
+                    raise Fail('bad_request')
+                if any(not slot_by_file(t) or t == src['file'] for t in to):
+                    raise Fail('bad_slot')
+                import copyedits
+                edits = patch_edits(body.get('edits') or {})
+                sb = slot_bytes(src)
+                results = {}
+                for t in to:
+                    try:
+                        out, skipped = copyedits.translate(sb, slot_bytes(slot_by_file(t)), edits)
+                        results[t] = {'edits': out, 'count': copyedits.count(out), 'skipped': skipped}
+                    except money.SaveError as e:
+                        results[t] = {'error': str(e) or 'copy_failed'}
+                return self._send(200, {'results': results})
             if path == '/api/restore':
                 return self._send(200, {'job': start_job('restore', job_restore)})
             if path == '/api/upload':

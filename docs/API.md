@@ -23,7 +23,7 @@ The whole app state, polled about once a second by the UI.
     "file": "sdimg_SAVEDATASARC0001",                 // or sdimg_sce_sdmemory, the autosave
     "subtitle": "Mission name",
     "items": [{"inv": 0, "idx": 384, "kind": "bank", "value": 85000, "max": 223844, "maxStacks": 8723844, "spendable": 85000,
-               "stuck": 0, "boxMax": 223844, "stacks": 0, "stackCap": 100}],
+               "stuck": 0, "boxMax": 223844, "stacks": 0, "stackCap": 100, "foreignBoxes": 0, "extraLimit": 0}],
     "ammo": [{"inv": 0, "idx": 120, "type": "rifle", "label": "Assault rifle ammo", "value": 280, "full": 300, "max": 300}],
     "modified": false,
     "changes": [{"kind": "bank", "from": 5000, "to": 85000}],
@@ -34,7 +34,7 @@ The whole app state, polled about once a second by the UI.
   "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged"}],   // story saves left out: "damaged" or "layout"
   "users": [{"id": "1447854d", "name": "Name"}],   // the users of the PS5 the session came from (its transfer data)
   "fileCount": 11,                                    // saves of the downloaded account, all of which go back to the PS5
-  "version": "1.32.1",
+  "version": "1.34.0",
   "canQuit": false,                                   // true in the desktop builds
   "update": {"auto": true, "mode": "install", "why": null, "flavour": "windows", "status": "ready", "current": "1.30.0",
              "latest": "1.30.1", "error": null, "progress": null, "total": null, "checked": 1795651200, "installed": null,
@@ -58,7 +58,8 @@ and may not be spendable (issue #8), and thousands of them made the game nearly 
 stacks past the cap that a bank already has don't count, so `value` can be above `maxStacks` until it is edited.
 `stacks` counts the extra stacks the bank already has, and `boxMax`, kept for compatibility, is
 where new stacks would start: `max` plus $85,000 for each of them (equal to `max` without any). `stuck` is money an older
-version left in Family Savings boxes under the bank (shown by BuckMe, not spendable; editing the bank moves it), and
+version left in Family Savings boxes under the bank (shown by BuckMe, not spendable; editing the bank moves it),
+`foreignBoxes` counts those boxes and `extraLimit` is how much they add to BuckMe's limit even when empty (issue #19), and
 `spendable` is the rest of `value`, extra stacks included. Without `stuck` money, a `value` above `max` is money in extra
 stacks, as versions 1.26.0 to 1.30.0 wrote it, or as the experimental option wrote it since 1.30.1.
 For ammo, `full` is a full load in the game (`null` where it isn't known) and `max` is the most Save Garage writes: the
@@ -117,6 +118,9 @@ and `errors` says why:
 - `levels`: `characters`, one per character (`key`, `name` and `levels`: `muscle` (strength), `cardio` and `focus`, each
   `{"value", "stat", "max"}`, counted from 0 as the save keeps them: `value` is the level the game reads, `stat` the
   copy in the stats, `max` 4 for strength and 3 for the others); `max` and `problem` (a refusal code).
+- `growth`: `characters`, one per character (`key`, `name` and `capacities`: `healthmax`, `staminamax`,
+  `meleestaminamax` and `specialabilitymax`, each `{"value", "label", "max", "consistent"}`); `max` (100) and
+  `problem` (a refusal code). `consistent` says whether the save's four copies of that capacity agree.
 - `fog`: the map's fog of war. `regions` uncovered in the save (`named` and `cells`), `known` (the 722 regions Save
   Garage knows: `knownNamed` 52, `knownCells` 670), `mapTotal` (889), `missing` (known regions the save still lacks),
   `unknown` (regions in the save that Save Garage doesn't know, kept as they are) and `problem` (a refusal code).
@@ -146,6 +150,8 @@ slot 24 to 100; an armour part's fArmour goes up to its fMaxArmour, and fMaxArmo
 | `/api/stunt-edits` | `{"file": "…", "groups": ["jumps", "base", "bridges"]}` | The stat edits that mark those stunt types found and completed, for the page to add to `stats` |
 | `/api/preview` | `{"file": "…", "stats": [...], "completion": {...}, "guns": {...}}` | Works out the 100% checklist as it would be after these edits, without writing anything: `{"ok": true, "overall": {...}, "lines": [{key, value, of, percent, done}]}`, or `{"ok": false, "failed": [part names]}` naming the parts that fail on this save (`guns` among them) |
 | `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values |
+| `/api/patch-many` | `{"items": [{"slot": "…", "money": [...], …}, …]}` | Saves several saves' edits in one job, one save after the other (at most 32, each save once). Each item is what `/api/patch` takes. While it runs, `job.slotFile`, `job.slotIndex` and `job.slotCount` say which save it is on. A save whose edits change nothing is passed over; any other refusal stops the job there (its `detail` ends with `(save n of N: file)`), and the saves before it stay saved |
+| `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet, at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, and guns only the ones that save offers. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, and a part it refuses is left out, named in `skipped` with the reason |
 | `/api/restore` | none | Puts the original saves back, ready to send |
 | `/api/upload` | none | Starts sending the save back to the PS5 |
 | `/api/cancel` | none | Stops the current task |
@@ -162,7 +168,9 @@ the save is refused. A money edit is `{"inv": 0, "idx": 384, "value": 85000, "ne
 item's `max` is written as `max`. A bank edit with `"stacks": true` goes up to `maxStacks` instead, putting what is past
 the bank's own boxes in extra $85,000 stacks (experimental: the game may not let you spend them); `stacks` must be `true`
 or `false` (HTTP 400 otherwise). A lower bank balance is always written and empties the stacks it no longer needs, so an
-edit without `stacks` brings a bank that is in stacks back within its own boxes. Errors come back as HTTP 409
+edit without `stacks` brings a bank that is in stacks back within its own boxes. `"repair": true` on a bank change (`true`
+or `false`, bank only) also takes those Family Savings boxes and their money rows out of the bank once they are empty,
+so BuckMe's limit is the game's own again; with the same amount it changes nothing else. Errors come back as HTTP 409
 `{"error": "<code>", "detail": "…"}`. `/api/pair`, `/api/download`, `/api/patch` and `/api/upload` go through
 GarlicSaves and are refused with `not_signed_in` until Save Garage is signed in.
 
@@ -236,8 +244,10 @@ counts and reasons only: never the worker key, key material, the client or serve
   "fog": "known",                           // reveal every map region Save Garage knows
   "lucia": {"meter": "full", "skills": 99, "profile": -25.0, "vest": true},
   "jason": {"skills": 60},                  // any of the four, for either character
-  "relationship": 69,                       // 0–100, updates the stored level
-  "levels": {"lucia": {"muscle": 4, "cardio": 3, "focus": 3}, "jason": {"cardio": 1}}   // counted from 0
+  "relationship": 69,                       // updates the stored level
+  "levels": {"lucia": {"muscle": 4, "cardio": 3, "focus": 3}, "jason": {"cardio": 1}},   // counted from 0
+  "growth": {"lucia": {"specialabilitymax": 100}, "jason": {"healthmax": 100, "staminamax": 100,
+             "meleestaminamax": 100, "specialabilitymax": 100}}
 }
 ```
 
@@ -247,8 +257,8 @@ Every key may be left out, and every edit is checked against the save before any
   an entry. It is refused when the map data's version isn't 9 (`fog_version`), an entry has other keys, a type other
   than 1 or 2 or a known region with the other type (`fog_entry`), or a region is listed twice (`fog_repeat`).
 - `meter` fills attribute slot 24 to 100; `skills` raises slots 9, 10, 13, 14, 15, 19, 20 and 35 to the value given
-  (1 to 99). Both only ever raise, and slots 17 and 23 and the core slots 0-3 and 30-33 are never written. The
-  attributes must have their 37 values (`attributes_layout`).
+  (1 to 99). Both only ever raise, and slots 17 and 23 are never written. `player.py` never touches the core slots
+  0-3 and 30-33; `growth` below writes four pairs there. The attributes must have their 37 values (`attributes_layout`).
 - `profile` sets the criminal profile, -100 to 0.25, written as the game writes it (float32 with six decimals).
 - `vest` puts on the vest a character owns when that character wears no armour: armour part 1 becomes 150 of 150
   and the outfit's cached-armour flag true. Refused when the character has no vest in the wardrobe (`no_vest`); a
@@ -260,6 +270,11 @@ Every key may be left out, and every edit is checked against the save before any
   reads when the save loads, and `currentlevel` in the stats, with `numlevelups` for cardio and focus so that ups minus
   downs still gives the level. A level that changes has its progress points set to 0. Refused when a record or stat
   isn't where Save Garage expects (`levels_layout`).
+- `growth` sets a health, stamina, melee-stamina or focus capacity (0 to 100), the length of the bar rather than the
+  level. All four copies are set alike: attribute slots 0-3 and their repeats at 30-33, plus the `points` and `rank`
+  rows in the stats. A game save can hold different values in those copies; in that case all four are set to the
+  chosen value. Refused when a copy is missing or not an int in range (`growth_layout`). The game kept 100 after a
+  PS5 loaded an edited save and wrote it back.
 
 Out-of-range values are `out_of_range`, wrong types `bad_value`, and unknown keys in a character's object
 `bad_request` (other keys of `world` are ignored); in the job's error they carry the `save_` prefix. Applying the

@@ -142,7 +142,7 @@
     slot: null, tab: 'money', known: {}, detail: {}, stats: {}, comp: {}, world: {}, sd: {}, stuntSel: {}, stuntKeys: {}, drafts: {}, sig: '', deleted: false, reviewOpen: false,
     preview: {}, compExp: {}, keep: {},
     find: {q: '', varies: true, named: false, game: false, limit: 150}, lastJob: '', localError: null,
-    restarting: null, updAuto: null, signinFor: null, lastSignin: null};
+    restarting: null, updAuto: null, signinFor: null, lastSignin: null, copyOpen: false, copyBusy: false, copyTo: {}};
 
   // Remember the step across reloads in this tab, without storing any account details.
   try { S.loginStep = sessionStorage.getItem('garlic-login-step') === '1'; } catch {}
@@ -636,7 +636,7 @@
   // ---- drafts: what the user wants each save to look like, always relative to the original save
   function seedDraft(s) {
     if (S.drafts[s.file]) return;
-    const d = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}};
+    const d = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}, repairOn: {}};
     const a = s.applied || {};
     if (a.world) d.world = normalizeWorld(JSON.parse(JSON.stringify(a.world)));
     if (a.completion) d.completion = JSON.parse(JSON.stringify(a.completion));
@@ -645,6 +645,7 @@
     for (const c of a.money || []) {
       d.money[`${c.inv}:${c.idx}`] = c;
       if (c.stacks) d.stacksOn[`${c.inv}:${c.idx}`] = true;       // saved with the bank's extra stacks: the box stays ticked
+      if (c.repair) d.repairOn[`${c.inv}:${c.idx}`] = true;       // saved with the BuckMe limit fix (issue #19)
     }
     for (const c of a.ammo || []) d.ammo[`${c.inv}:${c.idx}`] = c;
     for (const c of a.stats || []) d.stats[`${c.group}:${c.row}`] = c;
@@ -652,16 +653,18 @@
   }
 
   const rawKey = (sec, path) => sec + ':' + JSON.stringify(path);
-  const draftOf = file => S.drafts[file] || (S.drafts[file] = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}});
+  const draftOf = file => S.drafts[file] || (S.drafts[file] = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}, repairOn: {}});
   // the bank's experimental extra stacks, ticked for this bank field ("inv:idx"); its changes then carry stacks: true
   const stacksOn = (file, key) => !!draftOf(file).stacksOn?.[key];
+  // the BuckMe limit fix for this bank field: its change carries repair: true, and stays a change at the same amount
+  const repairOn = (file, key) => !!draftOf(file).repairOn?.[key];
   const draftList = d => ({money: Object.values(d.money), ammo: Object.values(d.ammo), stats: Object.values(d.stats), world: {...(d.world || {})},
                            raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {}))});
   const compCount = c => ['compendium', 'discovery', 'challenges', 'gyms', 'activities', 'robberies', 'fencing', 'activities2', 'hoops', 'vehicles', 'collectibles', 'cheats', 'awards', 'skipTask', 'rangeAccess'].filter(k => c && c[k]).length;
   // World edits: each key is one change, except a character's object ({meter, skills, profile, vest}), where each counts,
-  // and the levels ({lucia: {muscle, cardio, focus}, jason: {...}}), where each level counts
+  // and the levels and capacities ({lucia: {muscle, cardio, focus}, jason: {...}}), where each value counts
   const worldCount = w => Object.entries(w || {}).reduce((n, [k, v]) => n + (k === 'lucia' || k === 'jason' ? Object.keys(v || {}).length
-    : k === 'levels' ? Object.values(v || {}).reduce((m, c) => m + Object.keys(c || {}).length, 0) : 1), 0);
+    : k === 'levels' || k === 'growth' ? Object.values(v || {}).reduce((m, c) => m + Object.keys(c || {}).length, 0) : 1), 0);
   // guns to add: {lucia: [weapon ids], jason: [...]}, each gun one change
   const gunCount = g => Object.values(g || {}).reduce((n, v) => n + (v || []).length, 0);
   const editCount = d => Object.keys(d.money).length + Object.keys(d.ammo).length + Object.keys(d.stats).length + worldCount(d.world)
@@ -729,6 +732,10 @@
     const name = x => ({bank: 'Bank account', savings: 'Family Savings', cash: 'Cash, ' + (x.inv === 0 ? 'Lucia' : 'Jason')})[x.kind];
     // a bank already past its own boxes (versions 1.26 to 1.30 put the rest in extra stacks); stuck money has its own fix
     const over = x => x.kind === 'bank' && !(x.stuck > 0) && x.value > x.max;
+    // Family Savings boxes an older version put under the bank raise BuckMe's limit even when empty (issue #19)
+    const extra = x => x.kind === 'bank' && x.foreignBoxes > 0;
+    const fixNote = x => !extra(x) ? '' : x.stuck > 0 ? ' It also takes those boxes out of the bank, so BuckMe’s limit is the game’s own again.'
+      : ` BuckMe shows a limit $${nf.format(x.extraLimit)} higher than the game gives you, because an older version of Save Garage put Family Savings boxes under the bank. Fixing it takes those boxes out of the bank, so the limit is the game’s own again.`;
     const help = x => ({bank: x.stuck > 0
                           ? `BuckMe shows $${nf.format(x.value)}, but $${nf.format(x.stuck)} of it sits in Family Savings boxes that an older version of Save Garage put under the bank, and the game can’t spend it. Moving it puts as much as fits, up to $${nf.format(x.max)}, in the bank’s own money boxes.`
                           : over(x)
@@ -745,11 +752,13 @@
       ${items.length ? `<div class="fields">${items.map(x => {
         const key = `${x.inv}:${x.idx}`, exp = x.kind === 'bank' && x.maxStacks > x.max, on = exp && stacksOn(s.file, key), lim = on ? x.maxStacks : x.max;
         return `
-        <div class="field"><div class="name">${esc(name(x))}<span class="help${over(x) ? ' warn' : ''}">${esc(help(x))}</span></div>
+        <div class="field"><div class="name">${esc(name(x))}<span class="help${over(x) || extra(x) ? ' warn' : ''}">${esc(help(x) + fixNote(x))}</span></div>
           <div class="inputs">${cell({kind: 'money', key, label: 'Amount in dollars', value: x.value, display: String(x.value), unit: 'money', type: 'int', max: lim, wide: true, money: true,
             attrs: `data-inv="${x.inv}" data-idx="${x.idx}" data-label="${esc(name(x))}"`, extra: `<button class="btn small" data-act="fill" data-to="${lim}">Max</button>`
               + (x.stuck > 0 ? ` <button class="btn small primary" data-act="unstick" data-inv="${x.inv}" data-idx="${x.idx}" data-value="${x.value}" data-to="${Math.min(x.value, x.max)}">Make it spendable</button>` : '')
-              + (over(x) ? ` <button class="btn small primary" data-act="unstack" data-to="${x.max}">Make it spendable</button>` : '')})}
+              + (over(x) ? ` <button class="btn small primary" data-act="unstack" data-to="${x.max}">Make it spendable</button>` : '')
+              + (extra(x) && !(x.stuck > 0) ? (repairOn(s.file, key) ? ` <span class="note">Will be fixed. Save edits to apply it.</span> <button class="btn small" data-act="repair-undo" data-key="${key}">Undo</button>`
+                : ` ${riskTag('untested')} <button class="btn small primary" data-act="repair" data-inv="${x.inv}" data-idx="${x.idx}" data-value="${x.value}" data-stacks="${x.value > x.max ? 1 : 0}">Fix the BuckMe limit</button>`) : '')})}
           ${exp ? stacksOpt(x, key, on) : ''}</div></div>`;
       }).join('')}</div>`
         : '<div class="empty">This save has no money balances to edit.</div>'}</div>`;
@@ -1522,18 +1531,21 @@
     return `<div class="group"><div class="section-head"><h3>Map</h3></div><div class="fields">${worldField('Reveal the map', 'untested', help, ctl)}</div></div>`;
   }
 
-  // Lucia and Jason: special meter, skills, levels, criminal profile and a vest each, then their relationship (player.py,
-  // levels.py)
+  // Lucia and Jason: special meter, skills, levels, capacity bars, criminal profile and a vest each, then their
+  // relationship (player.py, levels.py, growth.py)
   function characterGroups(s) {
-    const P = S.world[s.file].player, L = S.world[s.file].levels, d = draftOf(s.file).world;
+    const P = S.world[s.file].player, L = S.world[s.file].levels, G = S.world[s.file].growth, d = draftOf(s.file).world;
     if (!P) return '<div class="group"><div class="section-head"><h3>Jason and Lucia</h3></div><div class="callout">This part of the save can’t be read yet.</div></div>';
-    return relationshipGroup(P, d) + P.characters.map(c => characterGroup(P, c, d[c.key] || {}, L, d.levels?.[c.key] || {})).join('');
+    return relationshipGroup(P, d) + P.characters.map(c => characterGroup(P, c, d[c.key] || {}, L, d.levels?.[c.key] || {}, G, d.growth?.[c.key] || {})).join('');
   }
 
   // strength, cardio and focus: the save counts levels from 0, the page from 1 as the game shows them
   const LEVELS = ['muscle', 'cardio', 'focus'];
   const LEVEL_LABEL = {muscle: 'Strength', cardio: 'Cardio', focus: 'Focus'};
   const LEVEL_REVIEW = {muscle: n => `Strength level (${n})`, cardio: n => `Cardio level (${n})`, focus: n => `Focus level (${n})`};
+  const CAPACITIES = ['healthmax', 'staminamax', 'meleestaminamax', 'specialabilitymax'];
+  const CAPACITY_LABEL = {healthmax: 'Health bar', staminamax: 'Stamina bar', meleestaminamax: 'Melee bar', specialabilitymax: 'Focus bar'};
+  const CAPACITY_REVIEW = {healthmax: 'Health capacity', staminamax: 'Stamina capacity', meleestaminamax: 'Melee stamina capacity', specialabilitymax: 'Focus capacity'};
   function levelsField(L, key, dl) {
     const name = 'Strength, cardio and focus';
     if (!L || L.problem) return worldField(name, 'experimental', L ? ERR['save_' + L.problem] || ERR.save_layout_changed : 'This part of the save can’t be read yet.', '');
@@ -1549,7 +1561,27 @@
       cells + `<button class="btn small" data-act="world-fill" data-what="levels" data-who="${key}" ${atMax ? 'disabled' : ''}>Max all</button>`);
   }
 
-  function characterGroup(P, c, dc, L, dl) {
+  // the length of the four bars: two copies in the attribute set and the points and rank in the stats, all written
+  // together (growth.py). A save where those copies disagree is still offered, and all four are set alike.
+  function capacityField(G, key, dg) {
+    const name = 'Health, stamina, melee and focus bars';
+    if (!G || G.problem) return worldField(name, 'experimental', G ? ERR['save_' + G.problem] || ERR.save_layout_changed : 'This part of the save can’t be read yet.', '');
+    const c = G.characters.find(x => x.key === key);
+    if (!c) return '';
+    // a bar whose copies disagree (common in game saves) still counts as a change at its shown value, which repairs it
+    const full = x => x && x.value === G.max && x.consistent !== false;
+    const atMax = CAPACITIES.every(q => !c.capacities[q] || (full(c.capacities[q]) && dg[q] == null));
+    const cells = CAPACITIES.filter(q => c.capacities[q]).map(q => {
+      const x = c.capacities[q], now = x?.value;
+      return worldCell({what: q, who: key, label: CAPACITY_LABEL[q], min: 0, max: G.max, step: 1, value: dg[q] ?? now,
+        init: now, was: String(now), changed: dg[q] != null});
+    }).join('');
+    return worldField(name, 'tested', `The game keeps a capacity in four places, and all four are set together. ${G.max} is the highest value the game writes; the bars are separate from the levels above and from the special meter.`,
+      cells + `<button class="btn small" data-act="world-fill" data-what="capacities" data-who="${key}" ${atMax ? 'disabled' : ''}>Max all</button> `
+        + `<button class="btn small" data-act="world-fill" data-what="everything" data-who="${key}">Max everything</button>`);
+  }
+
+  function characterGroup(P, c, dc, L, dl, G, dg) {
     const pending = (what, text) => `<span class="note">${text} Save edits to apply it.</span> <button class="btn small" data-act="world-undo" data-what="${what}" data-who="${c.key}">Undo</button>`;
     let rows = '';
     if (c.attributesProblem || !c.skills) rows += worldField('Special meter and skills', 'experimental', ERR['save_' + c.attributesProblem] || ERR.save_layout_changed, '');
@@ -1562,6 +1594,7 @@
           extra: P.skillChoices.map(v => `<button class="btn small" data-act="world-fill" data-what="skills" data-who="${c.key}" data-to="${v}">${v}</button>`).join('')}));
     }
     rows += levelsField(L, c.key, dl);
+    rows += capacityField(G, c.key, dg);
     if (c.profile != null) {
       const was = String(c.profile);
       rows += worldField('Criminal profile', 'experimental', T('Each character has a separate criminal profile. Check it under Jason and Lucia in the game. The score thresholds for each profile are unknown.') + ' ' + T('Editable range') + ' ' + P.profileMin + '–' + P.profileMax,
@@ -1650,6 +1683,17 @@
       if (!ok || same) delete ch[what]; else ch[what] = v - 1;
       if (Object.keys(ch).length) all[who] = ch; else delete all[who];
       if (Object.keys(all).length) d.levels = all; else delete d.levels;
+      mark(el.closest('.cell'), ok && !same, el);
+    } else if (CAPACITIES.includes(what) && w.growth?.characters) {
+      const who = el.dataset.who, x = w.growth.characters.find(c => c.key === who)?.capacities?.[what];
+      if (!x) return;
+      const ok = el.value.trim() !== '' && Number.isInteger(v) && v >= Number(el.min) && v <= Number(el.max);
+      el.setAttribute('aria-invalid', ok ? 'false' : 'true');
+      const same = v === x.value && x.consistent !== false;
+      const all = d.growth || {}, ch = all[who] || {};
+      if (!ok || same) delete ch[what]; else ch[what] = v;
+      if (Object.keys(ch).length) all[who] = ch; else delete all[who];
+      if (Object.keys(all).length) d.growth = all; else delete d.growth;
       mark(el.closest('.cell'), ok && !same, el);
     }
     renderPending(); renderCounts();
@@ -2103,6 +2147,50 @@
   const logBlock = job => (job.log || []).length ? `<details class="log"><summary>Show details</summary><pre>${esc(job.log.map(l => l.m).join('\n'))}</pre></details>` : '';
 
   // ------------------------------------------------------------ pending bar
+  // ---- copying one save's edits to others (issue #27): the server matches each edit to the same thing in each save
+  const otherSlots = (st, s) => (st.slots || []).filter(x => x.file !== s.file);
+  const dirtySlots = st => (st.slots || []).filter(x => S.drafts[x.file] && dirty(x) && editCount(draftOf(x.file)));
+  const copyButton = st => (st.slots || []).length > 1 ? ` <button class="btn small" data-act="copy-open">Copy to other saves</button>` : '';
+  // one job for every save with edits not saved yet; on a save already saved it names the others
+  function saveAllButton(st, busy) {
+    const list = dirtySlots(st), k = list.length, here = list.some(x => x.file === S.slot), others = k - (here ? 1 : 0);
+    const text = here ? (k > 1 ? `Save edits to all ${k} saves` : '') : others === 1 ? 'Save edits to the other save' : others > 1 ? `Save edits to the other ${others} saves` : '';
+    return text ? ` <button class="btn primary" data-act="save-all" ${busy ? 'disabled' : ''}>${busy && !here && st.job.kind === 'patch' ? 'Saving…' : text}</button>` : '';
+  }
+  function copyPanel(st, s) {
+    const rows = otherSlots(st, s).map(x => `<label class="copy-to"><input type="checkbox" data-copy-to="${esc(x.file)}" ${S.copyTo[x.file] ? 'checked' : ''}>
+        <span class="k">${label(x)}</span> <span data-no-i18n>${esc(missionName(x))}</span></label>`).join('');
+    return `<div class="copy-panel"><p><strong>Copy this save’s edits to:</strong> Each edit goes to the same thing in the other save: the bank, an ammo type, a stat or a World setting. Anything a save doesn’t have is left out.</p>
+      <div class="copy-list">${rows}</div>
+      <div class="row"><button class="btn small" data-act="copy-all">Pick all</button><button class="btn small" data-act="copy-cancel">Cancel</button>
+        <button class="btn primary" data-act="copy-run" ${S.copyBusy ? 'disabled' : ''}>${S.copyBusy ? 'Copying…' : 'Copy edits'}</button></div></div>`;
+  }
+  // the copied edits join what that save already has; the same field takes the copied value
+  function mergeDraft(file, e) {
+    const slot = slotOf(file);
+    if (slot) seedDraft(slot);
+    const d = draftOf(file);
+    d.stacksOn = d.stacksOn || {}; d.repairOn = d.repairOn || {};
+    for (const c of e.money || []) {
+      const k = `${c.inv}:${c.idx}`;
+      d.money[k] = c;
+      if (c.stacks) d.stacksOn[k] = true;
+      if (c.repair) d.repairOn[k] = true;
+    }
+    for (const c of e.ammo || []) d.ammo[`${c.inv}:${c.idx}`] = c;
+    for (const c of e.stats || []) d.stats[`${c.group}:${c.row}`] = c;
+    for (const [k, v] of Object.entries(e.world || {})) {
+      if ((k === 'levels' || k === 'growth') && v && typeof v === 'object') {
+        const cur = d.world[k] || {};
+        for (const [who, c] of Object.entries(v)) cur[who] = {...(cur[who] || {}), ...c};
+        d.world[k] = cur;
+      } else if ((k === 'lucia' || k === 'jason') && v && typeof v === 'object') d.world[k] = {...(d.world[k] || {}), ...v};
+      else d.world[k] = v;
+    }
+    d.completion = {...(d.completion || {}), ...(e.completion || {})};
+    for (const [who, ids] of Object.entries(e.guns || {})) d.guns[who] = [...new Set([...(d.guns[who] || []), ...ids])];
+  }
+
   function renderPending() {
     const st = S.state;
     const s = slotOf(S.slot);
@@ -2132,6 +2220,10 @@
       ...Object.entries(w.levels || {}).flatMap(([k, ch]) => {
         const c = now?.levels?.characters?.find(x => x.key === k), name = c?.name || (k === 'lucia' ? 'Lucia' : 'Jason');
         return Object.entries(ch || {}).map(([a, v]) => ({label: LEVEL_REVIEW[a] ? LEVEL_REVIEW[a](name) : a, value: c?.levels?.[a] ? c.levels[a].value + 1 : '', newValue: v + 1}));
+      }),
+      ...Object.entries(w.growth || {}).flatMap(([k, ch]) => {
+        const c = now?.growth?.characters?.find(x => x.key === k), name = c?.name || (k === 'lucia' ? 'Lucia' : 'Jason');
+        return Object.entries(ch || {}).map(([q, v]) => ({label: `${CAPACITY_REVIEW[q] || q} (${name})`, value: c?.capacities?.[q]?.value ?? '', newValue: v}));
       }),
       w.relationship != null && {label: 'Relationship', value: P?.relationship?.value ?? '', newValue: w.relationship?.value ?? w.relationship},
       w.relationship != null && P?.relationship?.levelStarts && {label: 'Relationship level', value: P.relationship.level, newValue: affinityLevel(P.relationship, w.relationship?.value ?? w.relationship)}].filter(Boolean);
@@ -2167,15 +2259,15 @@
       : isDirty
       ? `<div class="sum">${n === 1 ? '1 change not saved yet' : `${n} changes not saved yet`}<small><span data-no-i18n>${esc(missionName(s))}.</span> Saving encrypts the save through GarlicSaves and gets it ready to send.</small></div>
          <div class="row"><button class="btn small" data-act="review">${S.reviewOpen ? 'Hide list' : 'Review'}</button>
-           <button class="btn small" data-act="discard">Discard</button>
-           <button class="btn primary" data-act="save" ${busy || $('#w-relationship-both[aria-invalid="true"]') ? 'disabled' : ''}>${busy && st.job.kind === 'patch' ? 'Saving…' : 'Save edits to this save'}</button></div>`
+           <button class="btn small" data-act="discard">Discard</button>${copyButton(st)}
+           <button class="btn primary" data-act="save" ${busy || $('#w-relationship-both[aria-invalid="true"]') ? 'disabled' : ''}>${busy && st.job.kind === 'patch' ? 'Saving…' : 'Save edits to this save'}</button>${saveAllButton(st, busy)}</div>`
       : `<div class="sum">Edits saved<small><span data-no-i18n>${esc(missionName(s))}.</span> ${n === 1 ? '1 change.' : `${n} changes.`} Edit another save, or send them back to the PS5.</small></div>
-         <div class="row"><button class="btn small" data-act="review">${S.reviewOpen ? 'Hide list' : 'Review'}</button>
+         <div class="row"><button class="btn small" data-act="review">${S.reviewOpen ? 'Hide list' : 'Review'}</button>${copyButton(st)}${saveAllButton(st, busy)}
            <button class="btn primary" data-act="go" data-view="send">Go to send back</button></div>`;
     const review = S.reviewOpen ? `<ul class="review">${list.map(c => `<li><span>${esc(c.label || 'Change')}</span><span>${esc(fmtChange(c.value))} to ${esc(fmtChange(c.newValue))}</span></li>`).join('')}</ul>` : '';
     const jobLine = job.kind === 'patch' && job.status !== 'idle' && !(job.status === 'done' && !isDirty)
-      ? `<div style="flex-basis:100%">${job.status === 'error' ? `<span class="risk danger">${esc(ERR[job.error?.code] || ERR.internal)}</span>${signinFix(job.error?.code, 'patch')}` : `<span class="risk caution">${esc(STAGE[job.stage] || job.stage)}</span>`}${serviceQueue(job)}</div>` : '';
-    const full = html + jobLine + review;
+      ? `<div style="flex-basis:100%">${job.status === 'error' ? `<span class="risk danger">${esc(ERR[job.error?.code] || ERR.internal)}</span>${signinFix(job.error?.code, 'patch')}` : `<span class="risk caution">${esc(STAGE[job.stage] || job.stage)}</span>${job.slotCount > 1 && job.slotIndex ? ` <small>Save ${job.slotIndex} of ${job.slotCount}</small>` : ''}`}${serviceQueue(job)}</div>` : '';
+    const full = html + jobLine + (S.copyOpen ? copyPanel(st, s) : '') + review;
     if (pendingEl.dataset.html !== full) { pendingEl.innerHTML = full; pendingEl.dataset.html = full; }
     pendingEl.hidden = false;
   }
@@ -2204,12 +2296,14 @@
       el.setAttribute('aria-invalid', bad ? 'true' : 'false');
       if (bad) { delete d[bucket][key]; mark(cellEl, false, el); renderPending(); renderCounts(); return; }
     }
-    if (same) delete d[bucket][key];
+    const fix = kind === 'money' && repairOn(s.file, key);
+    if (same && !fix) delete d[bucket][key];
     else {
-      const base = {value: orig, newValue, label: el.dataset.label || ''};
+      const base = {value: orig, newValue: same ? orig : newValue, label: el.dataset.label || ''};
       d[bucket][key] = kind === 'stat'
         ? {group: el.dataset.group, row: +el.dataset.row, base: +el.dataset.base, qual: +el.dataset.qual, owner: +el.dataset.owner, ...base}
-        : {inv: +el.dataset.inv, idx: +el.dataset.idx, ...base, ...(kind === 'money' && stacksOn(s.file, key) ? {stacks: true} : {})};
+        : {inv: +el.dataset.inv, idx: +el.dataset.idx, ...base, ...(kind === 'money' && stacksOn(s.file, key) ? {stacks: true} : {}),
+           ...(fix ? {repair: true} : {})};
     }
     mark(cellEl, !same, el);
     if (kind === 'stat') updateTotal(el);
@@ -2310,14 +2404,34 @@
         .catch(e => toast(T(ERR[e.code] || ERR.internal))).finally(() => { b.disabled = false; });
       return;
     }
-    if (a === 'slot') { S.slot = b.dataset.file; S.reviewOpen = false; S.mainKey = ''; renderMain(); renderPending(); return; }
+    if (a === 'slot') { S.slot = b.dataset.file; S.reviewOpen = false; S.copyOpen = false; S.copyTo = {}; S.mainKey = ''; renderMain(); renderPending(); return; }
     if (a === 'sendto') { S.sendTo = b.dataset.user || null; S.mainKey = ''; renderMain(); return; }
     if (a === 'tab') { S.tab = b.dataset.tab; S.mainKey = ''; renderMain(); return; }
     if (a === 'unstick') {      // move bank money out of the Savings boxes an older version used: same or lower total, saved explicitly
       const s = slotOf(S.slot), d = draftOf(s.file);
-      d.money[`${b.dataset.inv}:${b.dataset.idx}`] = {inv: +b.dataset.inv, idx: +b.dataset.idx, value: +b.dataset.value, newValue: +b.dataset.to, label: 'Bank account (made spendable)'};
+      const key = `${b.dataset.inv}:${b.dataset.idx}`, fix = (slotOf(S.slot)?.items || []).some(x => `${x.inv}:${x.idx}` === key && x.foreignBoxes > 0);
+      d.money[key] = {inv: +b.dataset.inv, idx: +b.dataset.idx, value: +b.dataset.value, newValue: +b.dataset.to, label: 'Bank account (made spendable)', ...(fix ? {repair: true} : {})};
+      if (fix) (d.repairOn = d.repairOn || {})[key] = true;    // the Savings boxes go too, so BuckMe's limit is the game's again (issue #19)
       toast('The bank money will be moved into the bank’s own boxes when you save edits.');
       renderPending(); renderCounts();
+      return;
+    }
+    if (a === 'repair' || a === 'repair-undo') {   // the BuckMe limit fix (issue #19): the bank's amount stays as it is
+      const s = slotOf(S.slot), d = draftOf(s.file), key = a === 'repair' ? `${b.dataset.inv}:${b.dataset.idx}` : b.dataset.key;
+      d.repairOn = d.repairOn || {};
+      if (a === 'repair') {
+        d.repairOn[key] = true;
+        const cur = d.money[key];
+        d.money[key] = cur ? {...cur, repair: true}
+          : {inv: +b.dataset.inv, idx: +b.dataset.idx, value: +b.dataset.value, newValue: +b.dataset.value, label: 'Bank account (BuckMe limit fixed)', repair: true,
+             ...(b.dataset.stacks === '1' ? {stacks: true} : {})};
+        toast('The BuckMe limit will be fixed when you save edits.');
+      } else {
+        delete d.repairOn[key];
+        const cur = d.money[key];
+        if (cur) { delete cur.repair; if (cur.newValue === cur.value) delete d.money[key]; }
+      }
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts();
       return;
     }
     if (a === 'unstack') {      // a bank past its own boxes, the rest in extra stacks: set it to what the boxes hold, stacks emptied
@@ -2502,11 +2616,16 @@
     }
     if (a === 'world-fill' || a === 'world-undo') {
       const s = slotOf(S.slot), w = S.world[s.file], d = draftOf(s.file).world, what = b.dataset.what, who = b.dataset.who;
-      if (what === 'levels') {                    // one character's strength, cardio and focus, each to its highest level
+      if (what === 'levels' || what === 'everything') {   // one character's strength, cardio and focus, to the highest
         const c = w.levels?.characters?.find(x => x.key === who), all = d.levels || {}, ch = {};
         for (const a of LEVELS) { const x = c?.levels?.[a]; if (x && x.value !== x.max) ch[a] = x.max; }
         if (Object.keys(ch).length) all[who] = ch; else delete all[who];
         if (Object.keys(all).length) d.levels = all; else delete d.levels;
+      } else if (what === 'capacities') {         // one character's four bars, each to the maximum the game writes
+        const c = w.growth?.characters?.find(x => x.key === who), all = d.growth || {}, ch = {};
+        if (a === 'world-fill') for (const q of CAPACITIES) { const x = c?.capacities?.[q]; if (x && (x.value !== x.max || x.consistent === false)) ch[q] = x.max; }
+        if (Object.keys(ch).length) all[who] = ch; else delete all[who];
+        if (Object.keys(all).length) d.growth = all; else delete d.growth;
       } else if (who) {                           // one character's special meter, skills or vest
         const ch = d[who] || {}, c = w.player.characters.find(x => x.key === who);
         if (a === 'world-undo') delete ch[what];
@@ -2517,6 +2636,16 @@
       else if (what === 'health') d.health = w.healthMax;
       else if (a === 'world-fill') d.armour = 'full';
       else delete d.armour;
+      if (what === 'everything') {                // also fill the four bars and the special meter for that character
+        const c = w.growth?.characters?.find(x => x.key === who), all = d.growth || {}, ch = {};
+        for (const q of CAPACITIES) { const x = c?.capacities?.[q]; if (x && (x.value !== x.max || x.consistent === false)) ch[q] = x.max; }
+        if (Object.keys(ch).length) all[who] = ch; else delete all[who];
+        if (Object.keys(all).length) d.growth = all; else delete d.growth;
+        const cur = w.player?.characters?.find(x => x.key === who);
+        if (cur && cur.meter < (w.player.meterFull ?? 100)) {
+          const pc = d[who] || {}; pc.meter = 'full'; d[who] = pc;
+        }
+      }
       S.mainKey = ''; renderMain(); renderPending(); renderCounts();
       return;
     }
@@ -2552,6 +2681,32 @@
       const s = slotOf(S.slot);
       delete S.drafts[s.file]; delete S.stuntSel[s.file]; delete S.stuntKeys[s.file]; seedDraft(s); S.mainKey = ''; renderMain(); renderPending(); return;
     }
+    if (a === 'copy-open' || a === 'copy-cancel') { S.copyOpen = a === 'copy-open' && !S.copyOpen; renderPending(); return; }
+    if (a === 'copy-all') { for (const x of otherSlots(S.state, slotOf(S.slot))) S.copyTo[x.file] = true; renderPending(); return; }
+    if (a === 'copy-run') {
+      const s = slotOf(S.slot), to = otherSlots(S.state, s).map(x => x.file).filter(f => S.copyTo[f]);
+      if (!to.length) { toast('Pick at least one save to copy to.'); return; }
+      S.copyBusy = true; renderPending();
+      api('/api/copy-edits', {from: s.file, to, edits: draftList(draftOf(s.file))}).then(out => {
+        let copied = 0, left = 0;
+        for (const [f, r] of Object.entries(out.results || {})) {
+          if (r.error || !r.count) { left += (r.skipped || []).length; continue; }
+          mergeDraft(f, r.edits); copied++; left += (r.skipped || []).length;
+        }
+        S.copyBusy = false; S.copyOpen = false; S.copyTo = {};
+        const leftOut = left === 1 ? ' 1 edit didn’t fit a save and was left out.' : left > 1 ? ` ${left} edits didn’t fit a save and were left out.` : '';
+        toast(!copied ? 'Nothing to copy: those saves already have these edits, or don’t have what they change.'
+          : (copied === 1 ? 'Copied to 1 save.' : `Copied to ${copied} saves.`) + leftOut);
+        renderPending(); renderCounts();
+      }).catch(e => { S.copyBusy = false; renderPending(); toast(ERR[e.code] || ERR.internal); });
+      return;
+    }
+    if (a === 'save-all') {
+      if (mustSignIn(S.state)) { goSignIn('edit'); return; }
+      const items = dirtySlots(S.state).map(x => ({slot: x.file, ...draftList(draftOf(x.file))}));
+      if (items.length) act('/api/patch-many', {items});
+      return;
+    }
     if (a === 'save') {
       if ($('#w-relationship-both[aria-invalid="true"]')) return;
       const s = slotOf(S.slot);
@@ -2576,6 +2731,11 @@
     if (!confirm(T('Quit Save Garage? Edits you haven\u2019t saved here are lost.'))) return;
     api('/api/quit', {}).then(() => { document.body.innerHTML = '<main id="main"><section class="title-card"><h1>Save Garage has closed</h1><p>You can close this tab.</p></section></main>'; })
       .catch(e => toast(ERR[e.code] || ERR.internal));
+  });
+
+  document.addEventListener('change', e => {
+    const el = e.target;
+    if (el.dataset && el.dataset.copyTo !== undefined) { S.copyTo[el.dataset.copyTo] = el.checked; }
   });
 
   document.addEventListener('input', e => {
