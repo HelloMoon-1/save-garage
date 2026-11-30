@@ -1,4 +1,6 @@
 {
+"For military vehicles, aircraft and vehicles the game normally refuses to park, use a non-residential space such as an impound. Parking them at home can cause delivery or camera problems.": "天煞等军用载具、飞行载具，以及游戏里通常无法入库的车型，建议存到扣押场等非住宅车位。存到家里可能出现召唤失败、视角卡住等问题。",
+"The garage type is residential or unverified. This vehicle may cause problems here. Park it here anyway?": "这是住宅车库，或用途尚未确认的车库。把这辆载具放在这里可能出现异常。仍要存入这个车位吗？",
 "No unused motorcycle registration is available for this vehicle.": "可用的摩托车登记标识已用完。",
 "All available numbered delivery names for this model are in use.": "该车型可用的送车名称和编号都已占用。",
 "All vehicles": "全部车型",

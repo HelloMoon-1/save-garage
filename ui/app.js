@@ -2328,6 +2328,11 @@
       `<button type="button" class="btn small" data-act="garage-category" data-value="${esc(cls)}" aria-pressed="${(S.garageCategory || '') === cls}">${esc(T(cls || 'All vehicles'))} <small>${count}</small></button>`).join('')}</nav>`;
   }
 
+  function garageNeedsParkingWarning(model) {
+    return model.air || !model.sure || ['Military', 'Plane', 'Helicopter', 'Boat', 'Emergency',
+      'Police', 'Industrial', 'Commercial', 'Service', 'Utility'].includes(model.class);
+  }
+
   function garageCatalog(report, draft, target) {
     const normalize = str => str.toLowerCase().replace(/[\s\u2010-\u2015-]+/g, '');
     const q = normalize((S.garageSearch || '').trim());
@@ -2379,7 +2384,7 @@
         label: T('Add to empty space'), model: draft.park?.find(c => c.garage === selected.id && c.position === position)?.model});
       targets.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity));
       const target = targets.find(t => t.key === S.garageSpace) || targets[0];
-      S.activeGarageSpace = target;
+      S.activeGarageSpace = target && {...target, destination: selected};
       picker = `<div class="garage-picker"><details class="garage-switch"><summary><span><small>${esc(T('Choose a garage'))}</small>
         <strong>${esc(selected.name)}</strong></span>${ic('chevron-down')}</summary>
         <div class="garage-options">${groups.map(g => `<button type="button" class="btn small" data-act="garage-switch" data-value="${esc(g.id)}" aria-pressed="${g === selected}">
@@ -2395,7 +2400,7 @@
           ${garageFilters(report)}<div id="garage-catalog">${garageCatalog(report, draft, target)}</div>`;
       }
     }
-    return head + `<p>${esc(T('After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.'))}</p><p>${esc(T('Summon from inside a vehicle in an open area. If the camera gets stuck pointing up, wait about 30 seconds for the delivery to time out; you can stay in the game.'))}</p>`
+    return head + `<p>${esc(T('For military vehicles, aircraft and vehicles the game normally refuses to park, use a non-residential space such as an impound. Parking them at home can cause delivery or camera problems.'))}</p><p>${esc(T('After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.'))}</p><p>${esc(T('Summon from inside a vehicle in an open area. If the camera gets stuck pointing up, wait about 30 seconds for the delivery to time out; you can stay in the game.'))}</p>`
       + picker + `<div class="group"><h3>${esc(T('Saved vehicles'))}</h3>${garageRecords(report, draft)}</div>`;
   }
 
@@ -3819,6 +3824,13 @@
       if (!t) return;
       if (t.slot && dv.edits[t.slot.record]) {
         el.checked = false; toast(T('Undo edits to this vehicle before replacing it.')); return;
+      }
+      const model = S.veh[S.slot]?.catalog.find(v => v.id === el.dataset.garageModel);
+      if (el.checked && model && !t.destination.impound && garageNeedsParkingWarning(model)) {
+        if (!confirm(t.destination.name + ' · ' + model.label + '\n\n' + T('The garage type is residential or unverified. This vehicle may cause problems here. Park it here anyway?'))) {
+          el.checked = false;
+          return;
+        }
       }
       if (t.slot) {
         dv.replace = (dv.replace || []).filter(c => c.key !== t.key);
