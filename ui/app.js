@@ -85,6 +85,7 @@
     recovery_import_failed: 'The recovered image failed verification. Your previous local session is still available.',
     recovery_interrupted: 'Recovery stopped before the new session was saved.',
     save_vehicle_layout: 'This save’s vehicle records don’t look the way Save Garage expects, so vehicles are left alone.',
+    save_vehicle_names_full: 'All 16 delivery nicknames are in use. Remove a named vehicle before adding another.',
     save_vehicle_limit: 'Your street vehicle pool is full (maximum 40 vehicles). Remove a vehicle in the game before adding more.',
     save_unknown_vehicle: 'That vehicle model isn’t in the built-in stock catalog.',
     upload_incomplete: 'Only part of the save reached the PS5. Your backup is safe, so send it again.',

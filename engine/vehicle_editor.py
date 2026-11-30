@@ -296,12 +296,24 @@ FLYING_WORDS = (1_404_761_145, 3_911_333_855, 3_707_569_851, 3_418_122_854, 2_17
 def phone_list(inv):
     inventories = json.loads(inv)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
     items = set()
-    flying = 0
+    names = Counter()
     for inventory in inventories:
         rows = inventory.get(K_VEHICLES_LIST) or {}
-        items.update(_u32(v) for v in rows.get(VEHICLE_COLUMNS[2], {}).get('$data', []))
-        flying += sum(_u32(v) == FLYING for v in rows.get(VEHICLE_COLUMNS[9], {}).get('$data', []))
-    return items, flying
+        items.update(_u32(v) for v in money._data(rows.get(VEHICLE_COLUMNS[2])))
+        first = money._data(rows.get(VEHICLE_COLUMNS[9]))
+        second = money._data(rows.get(VEHICLE_COLUMNS[10]))
+        if len(first) != len(second):
+            raise fl.FeatureError('vehicle_layout')
+        names.update(_u32(word) for prefix, word in zip(first, second) if _u32(prefix) == FLYING)
+    return items, names
+
+
+def reserve_phone_name(names):
+    for word in FLYING_WORDS:
+        if not names[word]:
+            names[word] += 1
+            return FLYING, word
+    raise fl.FeatureError('vehicle_names_full')
 
 
 def uses_car_registration(model_hash):
@@ -332,7 +344,7 @@ def replace_slots(b, choices, reserved_items=()):
     inventory_array, _ = fl.walk(inv, fl.CODE, fl.key(money.SEC_INV), K_INVS)
     inventory_spans = list(fl.elements(inv, inventory_array))
     used_keys = {_u32(row[ID]) for row in rows}
-    original_items, flying_count = phone_list(inv)
+    original_items, names = phone_list(inv)
     occupied_items = original_items.union(reserved_items)
     for choice in choices:
         if not isinstance(choice, dict) or not isinstance(choice.get('model'), str):
@@ -365,11 +377,14 @@ def replace_slots(b, choices, reserved_items=()):
         used.add(model)
         spec, cfg, item, air, _, preset, parts = vehicledata.STOCK_BUILDS[mh]
         nick1, nick2 = 0, 0
+        # A replacement frees this row's old name. Other rows may still share it.
+        source_table = inventory_tables[slot['inventory']][K_VEHICLES_LIST]
+        if _u32(money._data(source_table[VEHICLE_COLUMNS[9]])[slot['row']]) == FLYING:
+            old_word = _u32(money._data(source_table[VEHICLE_COLUMNS[10]])[slot['row']])
+            names[old_word] -= 1
         if uses_car_registration(mh):
             item = car_registration(occupied_items)
-        if air:
-            nick1, nick2 = FLYING, FLYING_WORDS[flying_count % len(FLYING_WORDS)]
-            flying_count += 1
+            nick1, nick2 = reserve_phone_name(names)
         idx = slot['record']
         old = _payload(rows[idx])
         footer = struct.unpack_from('<I', old, len(old) - 8)[0]
@@ -643,7 +658,7 @@ def apply(b, changes, *, parking=None, reserved_items=()):
             if not all(isinstance(x, str) for x in adds):
                 raise fl.FeatureError('bad_request')
             inv_text = save.text(money.SEC_INV)
-            registered, flying_count = phone_list(inv_text)
+            registered, names = phone_list(inv_text)
             inventories = json.loads(inv_text)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
             if parking is None:
                 pool = _find_vehicle_pool(inv_text)
@@ -733,10 +748,9 @@ def apply(b, changes, *, parking=None, reserved_items=()):
                 }
                 if uses_car_registration(mh):
                     row_vals[VEHICLE_COLUMNS[2]] = _fmt_int(car_registration(occupied), VEHICLE_COLUMNS[2] in signed_columns)
-                if air:
-                    row_vals[VEHICLE_COLUMNS[9]] = _fmt_int(FLYING, VEHICLE_COLUMNS[9] in signed_columns)
-                    row_vals[VEHICLE_COLUMNS[10]] = _fmt_int(FLYING_WORDS[flying_count % len(FLYING_WORDS)], VEHICLE_COLUMNS[10] in signed_columns)
-                    flying_count += 1
+                    first, second = reserve_phone_name(names)
+                    row_vals[VEHICLE_COLUMNS[9]] = _fmt_int(first, VEHICLE_COLUMNS[9] in signed_columns)
+                    row_vals[VEHICLE_COLUMNS[10]] = _fmt_int(second, VEHICLE_COLUMNS[10] in signed_columns)
                 if parking:
                     spot = PARKING_IDS[parking['position']]
                     row_vals[VEHICLE_COLUMNS[3]] = _fmt_int(spot, VEHICLE_COLUMNS[3] in signed_columns)
