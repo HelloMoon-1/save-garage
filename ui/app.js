@@ -2311,20 +2311,54 @@
     return ic(icon) + (pic ? `<img src="art/vehicles/${esc(pic[1])}" alt="" width="${pic[2]}" height="${pic[3]}" loading="lazy" decoding="async">` : '');
   }
 
+  // The LAZER is classified as Military in the save and is also a fixed-wing aircraft.
+  function garageClasses(v) {
+    return v.id === 'lazer' ? [v.class, 'Plane'] : [v.class];
+  }
+
+  function garageFilters(report) {
+    const counts = new Map();
+    for (const model of report.catalog) {
+      for (const cls of garageClasses(model)) counts.set(cls, (counts.get(cls) || 0) + 1);
+    }
+    const choices = [['', report.catalog.length], ...Array.from(counts).sort(([a], [b]) => T(a).localeCompare(T(b)))];
+    return `<nav class="garage-types" aria-label="${esc(T('Vehicle category'))}">${choices.map(([cls, count]) =>
+      `<button type="button" class="btn small" data-act="garage-category" data-value="${esc(cls)}" aria-pressed="${(S.garageCategory || '') === cls}">${esc(T(cls || 'All vehicles'))} <small>${count}</small></button>`).join('')}</nav>`;
+  }
+
   function garageCatalog(report, draft, target) {
-    const q = (S.garageSearch || '').trim().toLowerCase();
-    const queued = [...(draft.park || []), ...(draft.replace || [])].map(c => c.model);
-    const eligible = report.catalog.filter(v => !v.owned && (!queued.includes(v.id) || v.id === target.model)
-      && (!q || [v.id, v.label, v.class, T(v.class), v.id === 'lazer' ? '天煞' : ''].join(' ').toLowerCase().includes(q)));
-    if (!eligible.length) return empty('No matching stock vehicles.', 'garage');
-    return `<ul class="weapons guns garage-models">${eligible.map(v =>
-      `<li class="${v.id === target.model ? 'on' : ''}"><label><input type="checkbox" data-garage-model="${esc(v.id)}" ${v.id === target.model ? 'checked' : ''}>
-        <span class="pic garage-thumb">${garagePicture(v)}</span><span class="nm" data-no-i18n>${esc(v.label)}</span><span class="kind">${esc(T(v.class))} · ${esc(v.id)}</span></label></li>`).join('')}</ul>`;
+    const normalize = str => str.toLowerCase().replace(/[\s\u2010-\u2015-]+/g, '');
+    const q = normalize((S.garageSearch || '').trim());
+    const queued = [...(draft.park || []), ...(draft.replace || [])];
+    const matches = report.catalog.filter(v => {
+      const classes = garageClasses(v);
+      const terms = [v.id, v.label, ...classes, ...classes.map(T), v.id === 'lazer' ? '天煞' : ''];
+      return (!S.garageCategory || classes.includes(S.garageCategory)) && (!q || terms.some(t => normalize(t).includes(q)));
+    });
+    if (!matches.length) return empty(T('No matching stock vehicles.'), 'garage');
+    return `<ul class="weapons guns garage-models">${matches.map(v => {
+      const current = v.id === target.model;
+      const parked = report.garageSlots.find(s => s.model === v.id);
+      const pending = queued.find(c => c.model === v.id);
+      const group = parked && report.garages.find(g => g.inventory === parked.inventory && g.occupied.includes(parked.row));
+      const status = current ? T('Selected for this space') : pending ? T('Selected for another space')
+        : v.owned ? T('Already in this save') : '';
+      let location = '';
+      if (v.owned && group) {
+        const position = group.positions?.[parked.row];
+        location = `<button type="button" class="garage-location" data-act="garage-locate" data-garage="${esc(group.id)}" data-space="${esc(parked.key)}">${esc(group.label)}${position == null ? '' : ' · #' + (position + 1)} ${ic('chevron-right')}</button>`;
+      }
+      const subtitle = garageClasses(v).map(T).join(' · ');
+      const name = v.id === 'lazer' ? T('P-996 LAZER') : v.label;
+      return `<li class="${current ? 'on' : ''}"><label><input type="checkbox" data-garage-model="${esc(v.id)}" ${current ? 'checked' : ''} ${!current && (v.owned || pending) ? 'disabled' : ''}>
+        <span class="pic garage-thumb">${garagePicture(v)}</span><span class="nm" data-no-i18n>${esc(name)}</span><span class="kind">${esc(subtitle)} · ${esc(v.id)}</span>
+        ${status ? `<span class="garage-state">${esc(status)}</span>` : ''}</label>${location}</li>`;
+    }).join('')}</ul>`;
   }
 
   function panelGarage(slot) {
     const report = S.veh[slot.file], draft = draftOf(slot.file).vehicles;
-    const head = `<div class="section-head"><h2>${ic('garage')} Garage</h2></div>`;
+    const head = `<div class="section-head"><h2>${ic('garage')} ${esc(T('Garage'))}</h2></div>`;
     if (report.problem) return head + failed('save_vehicle_layout');
     const slots = report.garageSlots || [];
     const groups = (report.garages || []).map((g, i) => ({
@@ -2344,19 +2378,22 @@
       targets.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity));
       const target = targets.find(t => t.key === S.garageSpace) || targets[0];
       S.activeGarageSpace = target;
-      picker = `<div class="fields"><label class="cell"><strong>${esc(T('Choose a garage'))}</strong><select data-select-garage>${groups.map(g =>
-        `<option value="${esc(g.id)}" ${g === selected ? 'selected' : ''}>${esc(g.name)} (${g.occupied.length}/${g.occupied.length + g.free.length})</option>`).join('')}</select></label>
-        ${target ? `<label class="cell"><strong>${esc(T('Parking space'))}</strong><select data-garage-space>${targets.map(t =>
-          `<option value="${esc(t.key)}" ${target === t ? 'selected' : ''}>${t.position == null ? '' : '#' + (t.position + 1) + ' · '}${esc(t.label)}${t.model ? ' → ' + esc(t.model) : ''}</option>`).join('')}</select></label>` : ''}</div>`;
+      picker = `<div class="garage-picker"><details class="garage-switch"><summary><span><small>${esc(T('Choose a garage'))}</small>
+        <strong>${esc(selected.name)}</strong></span>${ic('chevron-down')}</summary>
+        <div class="garage-options">${groups.map(g => `<button type="button" class="btn small" data-act="garage-switch" data-value="${esc(g.id)}" aria-pressed="${g === selected}">
+          <span>${esc(g.name)}</span><small>${g.occupied.length}/${g.occupied.length + g.free.length}</small></button>`).join('')}</div></details>
+        ${target ? `<div class="garage-spaces" role="group" aria-label="${esc(T('Parking space'))}">${targets.map(t =>
+          `<button type="button" class="btn small" data-act="garage-space" data-value="${esc(t.key)}" aria-pressed="${target === t}">
+          ${t.position == null ? '' : '#' + (t.position + 1) + ' · '}${esc(t.label)}${t.model ? ' → ' + esc(t.model) : ''}</button>`).join('')}</div>` : ''}</div>`;
       if (selected.occupied.length > selected.slots.length) picker += '<p>Some occupied spaces cannot be edited.</p>';
       if (target) {
         const hasEdits = target.slot && draft.edits[target.slot.record];
         picker += hasEdits ? '<p>Undo edits to this vehicle before replacing it.</p>' :
           `<div class="finder"><span class="search">${ic('search')}<input id="garage-search" type="search" aria-label="Filter stock vehicles" placeholder="Filter stock vehicles" value="${esc(S.garageSearch || '')}"></span></div>
-          <div id="garage-catalog">${garageCatalog(report, draft, target)}</div>`;
+          ${garageFilters(report)}<div id="garage-catalog">${garageCatalog(report, draft, target)}</div>`;
       }
     }
-    return head + '<p>After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.</p><p>If Scooter Brothers cannot deliver your vehicle, try again in an open area.</p>'
+    return head + `<p>${esc(T('After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.'))}</p><p>${esc(T('If Scooter Brothers cannot deliver your vehicle, try again in an open area.'))}</p>`
       + picker + `<div class="group"><h3>${esc(T('Saved vehicles'))}</h3>${garageRecords(report, draft)}</div>`;
   }
 
@@ -3158,6 +3195,19 @@
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
     const a = b.dataset.act;
+    if (['garage-switch', 'garage-space', 'garage-locate', 'garage-category'].includes(a)) {
+      if (a === 'garage-category') S.garageCategory = b.dataset.value;
+      if (a === 'garage-space') S.garageSpace = b.dataset.value;
+      if (a === 'garage-switch' || a === 'garage-locate') {
+        (S.garageSelection ??= {})[S.slot] = b.dataset.garage || b.dataset.value;
+        S.garageSpace = b.dataset.space || null;
+      }
+      S.mainKey = ''; renderMain();
+      const focus = a === 'garage-switch' || a === 'garage-locate' ? '.garage-switch summary'
+        : `[data-act="${a}"][aria-pressed="true"]`;
+      main.querySelector(focus)?.focus({preventScroll: a !== 'garage-locate'});
+      return;
+    }
     if (a === 'deleted') { S.deleted = b.checked; const up = $('[data-act="upload"]'); if (up) up.disabled = !(S.deleted && !running()); return; }
     if (a === 'pick-exp') { S.compExp[S.slot] = b.checked; return; }
     if (a === 'update-auto') {                  // saved in data/config.json as autoUpdate
@@ -3762,15 +3812,6 @@
       return;
     }
     if (el.hasAttribute('data-map-reference')) { importMapReference(S.slot, el.files[0]); el.value = ''; return; }
-    if (el.hasAttribute('data-select-garage')) {
-      S.garageSpace = null; S.garageSearch = '';
-      (S.garageSelection ??= {})[S.slot] = el.value;
-      S.mainKey = ''; renderMain(); return;
-    }
-    if (el.hasAttribute('data-garage-space')) {
-      S.garageSpace = el.value; S.garageSearch = '';
-      S.mainKey = ''; renderMain(); return;
-    }
     if (el.dataset.garageModel) {
       const t = S.activeGarageSpace, dv = draftOf(S.slot).vehicles;
       if (!t) return;
