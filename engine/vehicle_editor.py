@@ -238,6 +238,24 @@ def garage_slots(inv, records):
             and sum(r['id'] == slot['key'] for r in records) == 1]
 
 
+# Phone-list nickname hashes from Neon Tide builds.rs (NICK_FLYING / NICK_WORDS).
+FLYING = 85_553_288
+FLYING_WORDS = (1_404_761_145, 3_911_333_855, 3_707_569_851, 3_418_122_854, 2_176_810_729, 448_402_357,
+                240_150_593, 416_972_973, 990_643_568, 2_496_602_763, 2_190_640_229, 3_109_335_733,
+                3_021_738_190, 4_135_797_467, 2_927_573_053, 1_120_149_194)
+
+
+def phone_list(inv):
+    inventories = json.loads(inv)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
+    items = set()
+    flying = 0
+    for inventory in inventories:
+        rows = inventory.get(K_VEHICLES_LIST) or {}
+        items.update(_u32(v) for v in rows.get(VEHICLE_COLUMNS[2], {}).get('$data', []))
+        flying += sum(_u32(v) == FLYING for v in rows.get(VEHICLE_COLUMNS[9], {}).get('$data', []))
+    return items, flying
+
+
 def replace_slots(b, choices):
     if not isinstance(choices, list) or not choices or len(choices) > VEHICLE_LIMIT:
         raise fl.FeatureError('bad_request')
@@ -252,6 +270,16 @@ def replace_slots(b, choices):
     inventory_array, _ = fl.walk(inv, fl.CODE, fl.key(money.SEC_INV), K_INVS)
     inventory_spans = list(fl.elements(inv, inventory_array))
     used_keys = {_u32(row[ID]) for row in rows}
+    original_items, flying_count = phone_list(inv)
+    occupied_items = original_items.copy()
+    for choice in choices:
+        if not isinstance(choice, dict) or not isinstance(choice.get('model'), str):
+            raise fl.FeatureError('bad_request')
+        build = vehicledata.STOCK_BUILDS.get(vehicledata.MODEL_BY_ID.get(choice['model']))
+        if build and not build[3]:
+            if build[2] in original_items:
+                raise fl.FeatureError('unknown_vehicle')
+            occupied_items.add(build[2])  # Reserve ground models also requested in this batch.
     for start, _ in inventory_spans:
         for col, pos, _ in fl.members(inv, start):
             if col == K_VEHICLES_LIST:
@@ -272,7 +300,16 @@ def replace_slots(b, choices):
         if mh not in vehicledata.STOCK_BUILDS or model in used:
             raise fl.FeatureError('unknown_vehicle')
         used.add(model)
-        spec, cfg, item, _, _, preset, parts = vehicledata.STOCK_BUILDS[mh]
+        spec, cfg, item, air, _, preset, parts = vehicledata.STOCK_BUILDS[mh]
+        nick1, nick2 = 0, 0
+        if air:
+            item = next((build[2] for build in vehicledata.STOCK_BUILDS.values()
+                         if not build[3] and build[4] and build[2] not in occupied_items), None)
+            if item is None:
+                raise fl.FeatureError('vehicle_limit')
+            occupied_items.add(item)
+            nick1, nick2 = FLYING, FLYING_WORDS[flying_count % len(FLYING_WORDS)]
+            flying_count += 1
         idx = slot['record']
         old = _payload(rows[idx])
         footer = struct.unpack_from('<I', old, len(old) - 8)[0]
@@ -291,7 +328,7 @@ def replace_slots(b, choices):
         # Update both ends of the SaveKey link. Preserve the slot GUID and parking metadata.
         table = next(a for col, a, _ in fl.members(inv, inventory_spans[slot['inventory']][0])
                      if col == K_VEHICLES_LIST)
-        values = dict(zip((VEHICLE_COLUMNS[i] for i in (2, 8, 11, 16)), (item, cfg, key, preset)))
+        values = dict(zip((VEHICLE_COLUMNS[i] for i in (2, 8, 9, 10, 11, 16)), (item, cfg, nick1, nick2, key, preset)))
         for col, start, _ in fl.members(inv, table):
             if col in values:
                 arr, _ = next((a,z) for k,a,z in fl.members(inv,start) if k == '$data')
@@ -334,6 +371,7 @@ def read(b):
             pool = None
         if pool or report['garageSlots']:
             owned_models = {int(r['modelHash'], 16) for r in report['records'] if r.get('modelHash')}
+            registered, _ = phone_list(save.text(money.SEC_INV))
             catalog = []
             for mh, (spec, cfg, item, air, sure, preset, _parts) in vehicledata.STOCK_BUILDS.items():
                 info = vehicledata.MODELS.get(mh)
@@ -342,7 +380,7 @@ def read(b):
                 mid, name, cls, road = info
                 catalog.append({
                     'id': mid, 'modelHash': f'{mh:08x}', 'label': name, 'class': cls,
-                    'air': air, 'sure': sure, 'owned': mh in owned_models,
+                    'air': air, 'sure': sure, 'owned': mh in owned_models or (not air and item in registered),
                 })
             catalog.sort(key=lambda x: (x['class'], x['label']))
             report['canAdd'] = pool is not None and pool['free_slots'] > 0 and pool['items_free'] > 0
