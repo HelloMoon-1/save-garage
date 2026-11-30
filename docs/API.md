@@ -4,6 +4,14 @@ Save Garage serves its web UI and a JSON API from the same address, `http://127.
 are accepted only from allowed client networks (this computer by default) with a matching `Host` header, and POST
 bodies are JSON. Long tasks run in the background: a POST returns at once and progress appears in `state.job`.
 
+## Garage
+
+GET `/api/vehicles?file=…` reads the selected slot's vehicle records, garage spaces and stock catalog.
+In a patch, `vehicles.edits` identifies a record by row, id and CRC. A plate edit includes its current
+`value` and the requested `newValue`. Use `vehicles.park` with `{garage, position, model}` for an empty
+space or `vehicles.replace` with `{key, guid, crc, model}` for an occupied one. Positions are zero-based.
+Read the keys, positions and CRCs from the same original slot. Conflicting changes reject the batch.
+
 ## GET /api/state
 
 The whole app state, polled about once a second by the UI.

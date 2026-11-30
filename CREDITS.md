@@ -89,3 +89,7 @@ These are not covered by the GPL, which covers Save Garage's own code and drawin
 - **Lucide** icons, ISC licence (`ui/icons-LICENSE.txt`). The GitHub mark is from Simple Icons, CC0.
 - The Save Garage wordmark, the app icon and the gun and ammo icons were drawn for Save Garage. `tools/make_art.py`
   draws the scene of the README banner; it contains no game assets.
+
+Garage editing and stock vehicle builds are ported from NexusRisen’s [PR #38](https://github.com/NotHGM/save-garage/pull/38), adapted from [ViceHex](https://github.com/spk-c/ViceHex) and [Neon Tide](https://github.com/NeonTideVI/neon-tide) (GPL-3.0).
+
+Thanks to Malygos at [SaveRift](https://www.saverift.com/) for sharing foundational vehicle-storage research and vehicle data. Vehicle storage research and model data were shared by Malygos of [SaveRift](https://www.saverift.com/).

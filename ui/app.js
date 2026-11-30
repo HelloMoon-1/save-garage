@@ -24,7 +24,7 @@
     edit: ['texture-night-city-1600.webp', '50% 62%'], send: ['place-port-gellhorn-1600.webp', '30% 40%']};
   // the Edit step's sections, as round buttons: [tab, name, icon]; Overview shows Lucia, Jason and the bank
   const SECTIONS = [['overview', 'Overview', 'gauge'], ['money', 'Money', 'cash'], ['ammo', 'Ammo', 'ammo'], ['stats', 'Stats', 'stats'],
-    ['completion', 'Completion', 'checklist'], ['world', 'World', 'world'], ['all', 'All stats', 'search'], ['data', 'Save data', 'data'], ['trophies', 'Trophies', 'trophy']];
+    ['completion', 'Completion', 'checklist'], ['world', 'World', 'world'], ['garage', 'Garage', 'garage'], ['all', 'All stats', 'search'], ['data', 'Save data', 'data'], ['trophies', 'Trophies', 'trophy']];
   // weapon and vehicle pictures (art/pictures.js, from the art manifests; credited in the Credits view and art/CREDITS.md)
   const ART = window.SG_ART || {weapons: {}, vehicles: {}, credits: {weapons: [], vehicles: []}};
   const WEAPON_BY_NAME = Object.fromEntries(Object.values(ART.weapons).map(w => [w[0].toLowerCase(), w]));
@@ -87,6 +87,9 @@
     pair_failed: 'Pairing failed or timed out. Start pairing again.',
     save_layout_changed: 'The save layout is different from what this editor knows. Download again. If it still fails, the editor needs an update.',
     save_verify_failed: 'A value in the save didn’t match what was expected. Download again and redo the edit.',
+    save_vehicle_layout: 'This save’s vehicle records don’t look the way Save Garage expects, so vehicles are left alone.',
+    save_vehicle_limit: 'Your street vehicle pool is full (maximum 40 vehicles). Remove a vehicle in the game before adding more.',
+    save_unknown_vehicle: 'That vehicle model isn’t in the built-in stock catalog.',
     save_stale_item: 'Some values changed since this page loaded them. Reload the page and redo the edit.',
     save_protected_stat: 'That stat is kept in sync by the Money tab and can’t be edited directly.',
     save_bad_value: 'One of the new values isn’t valid for its field.',
@@ -239,7 +242,7 @@
     const jobKey = job.id + ':' + job.status;
     const sig = slotsSig(st);
     if (sig !== S.sig) {                         // new download: forget per-save data
-      S.sig = sig; S.detail = {}; S.stats = {}; S.comp = {}; S.world = {}; S.sd = {}; S.stuntSel = {}; S.stuntKeys = {}; S.drafts = {};
+      S.sig = sig; S.veh = {}; S.detail = {}; S.stats = {}; S.comp = {}; S.world = {}; S.sd = {}; S.stuntSel = {}; S.stuntKeys = {}; S.drafts = {};
       const slots = sortedSlots(st);
       S.slot = slots.length ? slots[0].file : null;
     }
@@ -652,6 +655,7 @@
 
   function panel(s) {
     if (!SECTIONS.some(([id]) => id === S.tab) || S.tab === 'overview') return panelOverview(s);
+    if (S.tab === 'garage') return S.veh[s.file]?.failed ? failed(S.veh[s.file].failed) : S.veh[s.file] ? panelGarage(s) : loading('Reading vehicles…');
     if (S.tab === 'trophies') return panelTrophies();
     if (S.tab === 'money') return panelMoney(s);
     const d = S.detail[s.file];
@@ -737,11 +741,19 @@
   // ---- drafts: what the user wants each save to look like, always relative to the original save
   function seedDraft(s) {
     if (S.drafts[s.file]) return;
-    const d = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}, repairOn: {}};
+    const d = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, vehicles: {edits: {}, add: []}, stacksOn: {}, repairOn: {}};
     const a = s.applied || {};
     if (a.world) d.world = JSON.parse(JSON.stringify(a.world));
     if (a.completion) d.completion = JSON.parse(JSON.stringify(a.completion));
     if (a.guns) d.guns = JSON.parse(JSON.stringify(a.guns));
+    if (Array.isArray(a.vehicles)) {
+      for (const c of a.vehicles) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
+    } else if (a.vehicles && typeof a.vehicles === 'object') {
+      for (const c of a.vehicles.edits || []) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
+      d.vehicles.park = [...(a.vehicles.park || [])];
+      d.vehicles.add = [...(a.vehicles.add || [])];
+      d.vehicles.replace = [...(a.vehicles.replace || [])];
+    }
     for (const c of a.raw || []) d.raw[rawKey(c.section, c.path)] = c;
     for (const c of a.money || []) {
       d.money[`${c.inv}:${c.idx}`] = c;
@@ -754,13 +766,27 @@
   }
 
   const rawKey = (sec, path) => sec + ':' + JSON.stringify(path);
-  const draftOf = file => S.drafts[file] || (S.drafts[file] = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}, repairOn: {}});
+  const draftOf = file => S.drafts[file] || (S.drafts[file] = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, vehicles: {edits: {}, add: []}, stacksOn: {}, repairOn: {}});
   // the bank's experimental extra stacks, ticked for this bank field ("inv:idx"); its changes then carry stacks: true
   const stacksOn = (file, key) => !!draftOf(file).stacksOn?.[key];
   // the BuckMe limit fix for this bank field: its change carries repair: true, and stays a change at the same amount
   const repairOn = (file, key) => !!draftOf(file).repairOn?.[key];
+  const vehPayload = v => {
+    if (Array.isArray(v)) v = {edits: v};
+    const parts = {edits: Object.values(v?.edits || {}), add: v?.add, park: v?.park, replace: v?.replace};
+    const entries = Object.entries(parts).filter(([, items]) => items?.length);
+    return entries.length ? Object.fromEntries(entries) : null;
+  };
+  const vehKey = v => {
+    const parts = vehPayload(v);
+    if (!parts) return '';
+    return JSON.stringify([ (parts.edits || []).map(c => [c.row, c.newValue ?? c.value, !!c.repairLights, !!c.resetCondition, !!c.resetNormalized]).sort(),
+      [...(parts.add || [])].sort(), (parts.park || []).map(c => [c.garage,c.position,c.model]).sort(),
+      (parts.replace || []).map(c => [c.key,c.guid,c.crc,c.model]).sort()]);
+  };
+  const vehCount = v => Array.isArray(v) ? v.length : Object.keys(v?.edits || {}).length + (v?.add || []).length + (v?.replace || []).length + (v?.park || []).length;
   const draftList = d => ({money: Object.values(d.money), ammo: Object.values(d.ammo), stats: Object.values(d.stats), world: {...(d.world || {})},
-                           raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {}))});
+                           raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {})), vehicles: vehPayload(d.vehicles)});
   // the Completion parts the 100% checklist counts, one change each
   const COMP_PARTS = ['compendium', 'discovery', 'challenges', 'gyms', 'activities', 'robberies', 'fencing', 'activities2', 'hoops', 'vehicles', 'collectibles'];
   const partCount = c => COMP_PARTS.filter(k => c && c[k]).length;
@@ -784,12 +810,12 @@
   // guns to add: {lucia: [weapon ids], jason: [...]}, each gun one change
   const gunCount = g => Object.values(g || {}).reduce((n, v) => n + (v || []).length, 0);
   const editCount = (d, file) => Object.keys(d.money).length + Object.keys(d.ammo).length + Object.keys(d.stats).length + worldCount(d.world)
-                         + Object.keys(d.raw || {}).length + compCount(d.completion, file) + gunCount(d.guns);
+                         + Object.keys(d.raw || {}).length + compCount(d.completion, file) + gunCount(d.guns) + vehCount(d.vehicles);
   const stable = v => v && typeof v === 'object' && !Array.isArray(v) ? `{${Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',')}}` : JSON.stringify(v);
   const worldKey = w => stable(w || {});
   const gunsKey = g => stable(Object.fromEntries(Object.entries(g || {}).filter(([, v]) => (v || []).length).map(([k, v]) => [k, [...v].sort()])));
   const norm = e => JSON.stringify(['money', 'ammo', 'stats'].map(k => (e?.[k] || []).map(c => [c.inv, c.idx, c.group, c.row, c.newValue]).sort())) + worldKey(e?.world)
-    + JSON.stringify((e?.raw || []).map(c => [rawKey(c.section, c.path), c.newValue]).sort()) + worldKey(e?.completion) + gunsKey(e?.guns);
+    + JSON.stringify((e?.raw || []).map(c => [rawKey(c.section, c.path), c.newValue]).sort()) + worldKey(e?.completion) + gunsKey(e?.guns) + vehKey(e?.vehicles);
   const dirty = s => norm(draftList(draftOf(s.file))) !== norm(s.applied);
 
   // a numeric input cell. kind: money|ammo|stat; init = value shown in the field
@@ -1791,6 +1817,112 @@
     S.mainKey = ''; renderMain(); renderPending(); renderCounts();
   }
 
+  document.addEventListener('error', e => {
+    if (e.target.matches?.('.garage-thumb img')) e.target.remove();
+  }, true);
+
+  function garagePicture(v) {
+    const pic = ART.vehicles[v.model || v.id];
+    const type = v.class || '';
+    const icon = (v.air || /plane|helicopter/i.test(type) || (v.model || v.id) === 'lazer') ? 'aircraft' : /bike|motorcycle/i.test(type) ? 'bike' : /boat/i.test(type) ? 'boat' : 'car';
+    return ic(icon) + (pic ? `<img src="art/vehicles/${esc(pic[1])}" alt="" width="${pic[2]}" height="${pic[3]}" loading="lazy" decoding="async">` : '');
+  }
+
+  function garageCatalog(report, draft, target) {
+    const q = (S.garageSearch || '').trim().toLowerCase();
+    const queued = [...(draft.park || []), ...(draft.replace || [])].map(c => c.model);
+    const eligible = report.catalog.filter(v => !v.owned && (!queued.includes(v.id) || v.id === target.model)
+      && (!q || [v.id, v.label, v.class, T(v.class), v.id === 'lazer' ? '天煞' : ''].join(' ').toLowerCase().includes(q)));
+    if (!eligible.length) return empty('No matching stock vehicles.', 'garage');
+    return `<ul class="weapons guns garage-models">${eligible.map(v =>
+      `<li class="${v.id === target.model ? 'on' : ''}"><label><input type="checkbox" data-garage-model="${esc(v.id)}" ${v.id === target.model ? 'checked' : ''}>
+        <span class="pic garage-thumb">${garagePicture(v)}</span><span class="nm" data-no-i18n>${esc(v.label)}</span><span class="kind">${esc(T(v.class))} · ${esc(v.id)}</span></label></li>`).join('')}</ul>`;
+  }
+
+  function panelGarage(slot) {
+    const report = S.veh[slot.file], draft = draftOf(slot.file).vehicles;
+    const head = `<div class="section-head"><h2>${ic('garage')} Garage</h2></div>`;
+    if (report.problem) return head + failed('save_vehicle_layout');
+    const slots = report.garageSlots || [];
+    const groups = (report.garages || []).map((g, i) => ({
+      ...g, name: `${i + 1}. ${g.label} · ${T(g.impound ? 'Impound' : g.ambient ? 'Ambient garage' : 'Garage')}`,
+      slots: slots.filter(s => s.inventory === g.inventory && g.occupied.includes(s.row))
+    }));
+    const other = slots.filter(s => !groups.some(g => g.slots.includes(s)));
+    if (other.length) groups.push({id: 'other', name: T('Other parked vehicles'), slots: other, free: [], occupied: other.map(s => s.row)});
+    const selected = groups.find(g => g.id === S.garageSelection?.[slot.file]) || groups.find(g => g.slots.length) || groups.find(g => g.free.length) || groups[0];
+    let picker = '<p>No parked vehicle slots found.</p>';
+    S.activeGarageSpace = null;
+    if (selected) {
+      const targets = selected.slots.map(s => ({key: s.key, slot: s, position: selected.positions?.[s.row],
+        label: T('Replace vehicle') + ' · ' + s.label, model: draft.replace?.find(c => c.key === s.key)?.model}));
+      for (const position of selected.free) targets.push({key: 'free-' + position, position, garage: selected.id,
+        label: T('Add to empty space'), model: draft.park?.find(c => c.garage === selected.id && c.position === position)?.model});
+      targets.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity));
+      const target = targets.find(t => t.key === S.garageSpace) || targets[0];
+      S.activeGarageSpace = target;
+      picker = `<div class="fields"><label class="cell"><strong>${esc(T('Choose a garage'))}</strong><select data-select-garage>${groups.map(g =>
+        `<option value="${esc(g.id)}" ${g === selected ? 'selected' : ''}>${esc(g.name)} (${g.occupied.length}/${g.occupied.length + g.free.length})</option>`).join('')}</select></label>
+        ${target ? `<label class="cell"><strong>${esc(T('Parking space'))}</strong><select data-garage-space>${targets.map(t =>
+          `<option value="${esc(t.key)}" ${target === t ? 'selected' : ''}>${t.position == null ? '' : '#' + (t.position + 1) + ' · '}${esc(t.label)}${t.model ? ' → ' + esc(t.model) : ''}</option>`).join('')}</select></label>` : ''}</div>`;
+      if (selected.occupied.length > selected.slots.length) picker += '<p>Some occupied spaces cannot be edited.</p>';
+      if (target) {
+        const hasEdits = target.slot && draft.edits[target.slot.record];
+        picker += hasEdits ? '<p>Undo edits to this vehicle before replacing it.</p>' :
+          `<div class="finder"><span class="search">${ic('search')}<input id="garage-search" type="search" aria-label="Filter stock vehicles" placeholder="Filter stock vehicles" value="${esc(S.garageSearch || '')}"></span></div>
+          <div id="garage-catalog">${garageCatalog(report, draft, target)}</div>`;
+      }
+    }
+    return head + '<p>After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.</p><p>If Scooter Brothers cannot deliver your vehicle, try again in an open area.</p>'
+      + picker + `<div class="group"><h3>${esc(T('Saved vehicles'))}</h3>${garageRecords(report, draft)}</div>`;
+  }
+
+  function garageRecords(V, dv) {
+    const recs = (V.records || []).filter(r => !(dv.replace || []).some(c => c.key === r.id));
+    const recRows = !recs.length ? empty('No vehicle records were found in this save.', 'car')
+      : `<div class="fields">${recs.map(r => {
+          const dr = dv.edits[r.row], plate = dr?.newValue ?? (r.plate ?? '');
+          const name = r.label || (r.model ? r.model : `Vehicle #${r.row + 1}`);
+          const meta = [r.class, r.layout ? `${r.layout} record` : null, r.crcValid ? 'CRC OK' : 'CRC invalid',
+            r.lightCandidates?.length ? `${r.lightCandidates.length} broken light${r.lightCandidates.length === 1 ? '' : 's'}` : null,
+            r.normalizedState != null ? `fuel/state ${nf2.format(r.normalizedState)}` : null].filter(Boolean).join(' · ');
+          const plateCtl = r.editable
+            ? `<div class="cell narrow ${dr && plate !== r.plate ? 'changed' : ''}"><label for="vp-${r.row}">License plate</label>
+                <span class="with-unit"><input id="vp-${r.row}" class="plate-input" type="text" maxlength="8" autocomplete="off" value="${esc(plate)}" data-veh-plate="${r.row}" data-was="${esc(r.plate || '')}" data-orig="${esc(r.plate || '')}"></span>
+                <span class="was">${dr && plate !== r.plate ? 'was ' + esc(r.plate) : ''}</span></div>`
+            : (r.plate ? `<span class="note">Plate: <strong data-no-i18n>${esc(r.plate)}</strong> (read-only)</span>` : '');
+          const actMode = dr?.repairLights ? 'repairLights' : dr?.resetCondition ? 'resetCondition' : dr?.resetNormalized ? 'resetNormalized' : '';
+          const acts = [
+            r.repairable ? `<button class="btn small${actMode === 'repairLights' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="repairLights">${actMode === 'repairLights' ? 'Will repair lights' : 'Repair lights'}</button>` : '',
+            r.conditionResettable ? `<button class="btn small${actMode === 'resetCondition' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="resetCondition">${actMode === 'resetCondition' ? 'Will reset condition' : 'Reset condition'}</button>` : '',
+            r.normalizedResettable ? `<button class="btn small${actMode === 'resetNormalized' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="resetNormalized">${actMode === 'resetNormalized' ? 'Will refuel / reset' : 'Refuel / reset block 5'}</button>` : '',
+            dr ? `<button class="btn small quiet" data-act="veh-action" data-row="${r.row}" data-mode="undo">Undo</button>` : ''
+          ].filter(Boolean).join('');
+          return `<div class="field"><div class="name"><span class="garage-thumb">${garagePicture(r)}</span><span data-no-i18n>${esc(name)}</span><span class="veh-meta">${esc(meta || r.id || '')}</span></div>
+            <div class="inputs">${plateCtl}<div class="veh-acts">${acts || (!r.editable ? '<span class="note">No editable fields detected.</span>' : '')}</div></div></div>`;
+        }).join('')}</div>`;
+    return recRows;
+  }
+
+  function onVehPlate(el) {
+    const s = slotOf(S.slot), V = s && S.veh[s.file];
+    if (!s || !V) return;
+    const row = Number(el.dataset.vehPlate), rec = (V.records || []).find(r => r.row === row);
+    if (!rec) return;
+    const val = el.value.toUpperCase();
+    if (el.value !== val) el.value = val;
+    const trimmed = val.replace(/ +$/, '');
+    const ok = /^[A-Z0-9 ]{1,8}$/.test(trimmed) && /[A-Z]/.test(trimmed);
+    el.setAttribute('aria-invalid', ok ? 'false' : 'true');
+    const d = draftOf(s.file), dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
+    const cur = dv.edits[row] ? {...dv.edits[row]} : {row: rec.row, id: rec.id, crc: rec.crc, value: rec.plate, newValue: rec.plate, label: `License plate (${rec.label || rec.id})`};
+    if (ok) cur.newValue = trimmed; else cur.newValue = rec.plate;
+    const hasReset = !!(cur.repairLights || cur.resetCondition || cur.resetNormalized);
+    if (cur.newValue === rec.plate && !hasReset) delete dv.edits[row]; else dv.edits[row] = cur;
+    mark(el.closest('.cell'), ok && trimmed !== rec.plate, el);
+    renderPending(); renderCounts();
+  }
+
   function panelTrophies() {
     return `<div class="section-head"><h2>Trophies</h2><p>What a save edit can and can’t do for trophies on a PS5 without a jailbreak.</p></div>
       <div class="facts">
@@ -1821,6 +1953,10 @@
       renderCounts();
       return;
     }
+    if (S.tab === 'garage' && !S.veh[file]) {
+      try { S.veh[file] = await api('/api/vehicles?file=' + encodeURIComponent(file)); } catch (e) { S.veh[file] = {failed: e.code || 'request_failed'}; }
+      S.mainKey = ''; renderMain(); return;
+    }
     if (S.tab !== 'money' && S.tab !== 'trophies' && !S.detail[file]) {
       try { S.detail[file] = await api('/api/slot?file=' + encodeURIComponent(file)); } catch (e) { S.detail[file] = {failed: e.code || 'request_failed', featured: [], ammo: []}; }
       S.mainKey = ''; renderMain(); return;
@@ -1849,6 +1985,7 @@
     const d = draftOf(S.slot);
     const n = {money: Object.keys(d.money).length, ammo: Object.keys(d.ammo).length + gunCount(d.guns), stats: 0, all: 0};
     const feat = new Set((S.detail[S.slot]?.featured || []).flatMap(f => f.entries.map(e => `${e.group}:${e.row}`)));
+    n.garage = vehCount(d.vehicles);
     const stunt = S.stuntKeys[S.slot] || new Set();
     n.completion = compCount(d.completion, S.slot); n.world = worldCount(d.world); n.data = Object.keys(d.raw || {}).length;
     for (const k of Object.keys(d.stats)) n[stunt.has(k) ? 'completion' : feat.has(k) ? 'stats' : 'all']++;
@@ -2327,7 +2464,22 @@
       ...cheatReview(cp.cheats, S.comp[s.file]?.cheats)].filter(Boolean);
     const gunList = Object.entries(d.guns || {}).filter(([, v]) => (v || []).length)
       .map(([k, v]) => ({label: `Guns added (${k === 'lucia' ? 'Lucia' : 'Jason'})`, value: '', newValue: v.length}));
-    const list = [...Object.values(d.money), ...Object.values(d.ammo), ...gunList, ...Object.values(d.stats), ...worldList, ...Object.values(d.raw || {}), ...compList];
+    const vehList = [
+      ...(d.vehicles?.park || []).map(c => ({label: T('Add to empty space'),
+        value: (S.veh[s.file]?.garages?.find(g => g.id === c.garage)?.label || c.garage) + ' #' + (c.position + 1),
+        newValue: S.veh[s.file]?.catalog?.find(x => x.id === c.model)?.label || c.model})),
+      ...(d.vehicles?.replace || []).map(c => ({label: T('Garage'), value: S.veh[s.file]?.garageSlots?.find(x => x.key === c.key)?.label || c.key,
+        newValue: S.veh[s.file]?.catalog?.find(x => x.id === c.model)?.label || c.model})),
+      ...Object.values(d.vehicles?.edits || {}).map(c => ({
+        label: c.label || `Vehicle #${c.row + 1}`,
+        value: c.newValue !== c.value ? (c.value ?? '') : '',
+        newValue: [c.newValue !== c.value ? c.newValue : '', c.repairLights ? 'lights repaired' : '', c.resetCondition ? 'condition reset' : '', c.resetNormalized ? 'refueled' : ''].filter(Boolean).join(', ') || 'updated'
+      })),
+      ...(d.vehicles?.add || []).map(id => {
+        const cat = (S.veh[s.file]?.catalog || []).find(x => x.id === id);
+        return {label: `Add vehicle (${cat?.label || id})`, value: '', newValue: 'stock'};
+      })];
+    const list = [...Object.values(d.money), ...Object.values(d.ammo), ...gunList, ...vehList, ...Object.values(d.stats), ...worldList, ...Object.values(d.raw || {}), ...compList];
     const html = !n && s.modified && !isDirty
       ? `<div class="sum"><span id="pending-title">Edits waiting to be sent</span><small><span data-no-i18n>${esc(missionName(s))}.</span> They were saved earlier. Send them to the PS5, or undo them on the Send back step.</small></div>
          <div class="row"><button class="btn primary" data-act="go" data-view="send">${ic('send', 1)}Go to send back</button></div>`
@@ -2569,6 +2721,23 @@
       if (face && from != null) roll(face, from, Number(b.dataset.to));   // Max: the balance rolls up on the card
       return;
     }
+    if (a === 'veh-action') {
+      const s = slotOf(S.slot), V = S.veh[s.file], d = draftOf(s.file);
+      const dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
+      const row = Number(b.dataset.row), mode = b.dataset.mode, rec = (V?.records || []).find(r => r.row === row);
+      if (!rec) return;
+      if (mode === 'undo') {
+        delete dv.edits[row];
+      } else {
+        const cur = dv.edits[row] ? {...dv.edits[row]} : {row: rec.row, id: rec.id, crc: rec.crc, value: rec.plate, newValue: rec.plate, label: `Vehicle (${rec.label || rec.id})`};
+        const wasOn = !!cur[mode];
+        delete cur.repairLights; delete cur.resetCondition; delete cur.resetNormalized;
+        if (!wasOn) cur[mode] = true;
+        const hasReset = !!(cur.repairLights || cur.resetCondition || cur.resetNormalized);
+        if (cur.newValue === rec.plate && !hasReset) delete dv.edits[row]; else dv.edits[row] = cur;
+      }
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts(); return;
+    }
     if (a === 'line-pick') {
       const file = S.slot, key = b.dataset.line, on = !linePicked(file, key);
       if (LINE_PICK[key]?.[0] === 'stunts') { setStunts(file, on ? openStunts(file) : []); return; }
@@ -2708,7 +2877,7 @@
       }
       return;
     }
-    if (a === 'reload') { const f = S.slot; delete S.detail[f]; delete S.stats[f]; delete S.comp[f]; delete S.world[f]; delete S.sd[f]; delete S.preview[f]; S.mainKey = ''; renderMain(); return; }
+    if (a === 'reload') { const f = S.slot; delete S.veh[f]; delete S.detail[f]; delete S.stats[f]; delete S.comp[f]; delete S.world[f]; delete S.sd[f]; delete S.preview[f]; S.mainKey = ''; renderMain(); return; }
     if (a === 'more') { S.find.limit += 300; $('#allrows').innerHTML = allRows(slotOf(S.slot)); return; }
     if (a === 'review') { S.reviewOpen = !S.reviewOpen; renderPending(); return; }
     if (a === 'discard') {
@@ -2744,7 +2913,7 @@
     if (a === 'save') {
       const s = slotOf(S.slot);
       const d = draftList(draftOf(s.file));
-      const none = !d.money.length && !d.ammo.length && !d.stats.length && !Object.keys(d.world).length && !d.raw.length && !compCount(d.completion, s.file) && !gunCount(d.guns);
+      const none = !d.money.length && !d.ammo.length && !d.stats.length && !Object.keys(d.world).length && !d.raw.length && !compCount(d.completion, s.file) && !gunCount(d.guns) && !vehCount(d.vehicles);
       if (none && !s.modified) return;
       if (none) {
         if (confirm(T('You removed every edit for this save. Put its original back instead?'))) act('/api/restore', {}, () => { S.drafts = {}; });
@@ -2796,6 +2965,12 @@
 
   document.addEventListener('input', e => {
     const el = e.target;
+    if (el.hasAttribute('data-veh-plate')) { onVehPlate(el); return; }
+    if (el.id === 'garage-search' && S.activeGarageSpace) {
+      S.garageSearch = el.value;
+      $('#garage-catalog').innerHTML = garageCatalog(S.veh[S.slot], draftOf(S.slot).vehicles, S.activeGarageSpace);
+      return;
+    }
     if (el.dataset.edit && el.type !== 'checkbox') onEdit(el);
     if (el.dataset.world) onWorld(el);
     if (el.dataset.raw && el.type !== 'checkbox') onRaw(el);
@@ -2808,6 +2983,30 @@
 
   document.addEventListener('change', e => {
     const el = e.target;
+    if (el.hasAttribute('data-select-garage')) {
+      S.garageSpace = null; S.garageSearch = '';
+      (S.garageSelection ??= {})[S.slot] = el.value;
+      S.mainKey = ''; renderMain(); return;
+    }
+    if (el.hasAttribute('data-garage-space')) {
+      S.garageSpace = el.value; S.garageSearch = '';
+      S.mainKey = ''; renderMain(); return;
+    }
+    if (el.dataset.garageModel) {
+      const t = S.activeGarageSpace, dv = draftOf(S.slot).vehicles;
+      if (!t) return;
+      if (t.slot && dv.edits[t.slot.record]) {
+        el.checked = false; toast(T('Undo edits to this vehicle before replacing it.')); return;
+      }
+      if (t.slot) {
+        dv.replace = (dv.replace || []).filter(c => c.key !== t.key);
+        if (el.checked) dv.replace.push({key: t.key, guid: t.slot.guid, crc: t.slot.crc, model: el.dataset.garageModel});
+      } else {
+        dv.park = (dv.park || []).filter(c => c.garage !== t.garage || c.position !== t.position);
+        if (el.checked) dv.park.push({garage: t.garage, position: t.position, model: el.dataset.garageModel});
+      }
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts(); return;
+    }
     if (el.dataset.gun && el.type === 'checkbox') onGun(el);
     if (el.id === 'cheat-flag') onCheatFlag(el);
     if (el.dataset.stacks && el.type === 'checkbox') onStacks(el);

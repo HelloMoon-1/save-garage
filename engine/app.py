@@ -1212,6 +1212,10 @@ def patch_edits(body):
         if not isinstance(body['world'], dict):
             raise ValueError('world must be an object')
         edits['world'] = {k: body['world'][k] for k in WORLD_KEYS if body['world'].get(k) is not None}
+    if body.get('vehicles'):
+        if not isinstance(body['vehicles'], dict):
+            raise ValueError('vehicles must be an object')
+        edits['vehicles'] = body['vehicles']
     return edits
 
 
@@ -1488,6 +1492,15 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, savebrowse.node(b, int(q['section'][0], 16), p, int((q.get('offset') or ['0'])[0]), 200))
             except Exception as e:
                 return self._send(400, {'error': 'bad_request', 'detail': repr(e)[:300]})
+        if path == '/api/vehicles':                     # Garage: vehicle records (plates, lights, condition, fuel) and stock vehicle catalog
+            slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
+            if not slot:
+                return self._send(404, {'error': 'no_slot'})
+            try:
+                import vehicle_editor
+                return self._send(200, vehicle_editor.read(slot_bytes(slot)))
+            except Exception as e:
+                return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
         if path == '/api/world':                        # time of day, health and armour, the characters, levels, capacities and the map
             slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
             if not slot:

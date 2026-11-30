@@ -984,3 +984,13 @@ details.more-opts > .callout { margin-bottom: var(--sg-space-5); }
   .callout.stall { animation: none; }
   .qa > summary .icon { transition: none; }
 }
+
+/* The fallback icon occupies the same frame as a complete, uncropped picture. */
+.garage-thumb { display: grid; place-items: center; min-width: 0; }
+.garage-thumb > * { grid-area: 1 / 1; }
+.garage-thumb:has(img) > .icon { visibility: hidden; }
+.garage-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.name .garage-thumb { width: 5rem; height: 3rem; }
+.weapons.guns.garage-models { grid-template-columns: repeat(auto-fill, minmax(min(9.5rem, 100%), 1fr)); }
+.garage-models li, .garage-models label { min-width: 0; }
+.garage-models .kind { overflow-wrap: anywhere; }
