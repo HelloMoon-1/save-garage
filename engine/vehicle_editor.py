@@ -158,13 +158,12 @@ def _find_vehicle_pool(inv_text):
                 parent_idx = v['parents'].index(v['guid'][pool_rows[0]])
         if parent_idx is None:
             continue
-        signed = any(x < 0 for x in cols['$0xbe8e255c'] + cols['$0x12ae4287'] + cols['$0xd65b1f97'] if isinstance(x, int))
         radios = [x for x in cols['$0x6a775761'] if isinstance(x, int)]
         radio = radios[0] if radios else 0
         existing_items = {_u32(x) for x in cols['$0xbe8e255c'] if isinstance(x, int)}
         existing_keys = {_u32(x) for x in cols['$0xd65b1f97'] if isinstance(x, int) and x != 0}
         return {
-            'nth': nth, 'rows': nrows, 'parent_idx': parent_idx, 'signed': signed, 'radio': radio,
+            'nth': nth, 'rows': nrows, 'parent_idx': parent_idx, 'radio': radio,
             'items_n': v['items_n'], 'existing_items': existing_items, 'existing_keys': existing_keys,
             'free_slots': max(0, VEHICLE_LIMIT - nrows),
             'items_free': max(0, money.ITEM_LIMIT - money.ITEM_RESERVE - v['items_n']),
@@ -349,6 +348,7 @@ def replace_slots(b, choices, reserved_items=()):
                 for field, array, _ in fl.members(inv, pos):
                     if field == VEHICLE_COLUMNS[11]:
                         used_keys.update(_u32(int(k)) for k in fl.typed_values(inv, array)[1])
+    inventory_tables = json.loads(inv)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
     result_keys = {}
     inv_patches, rec_patches, logs = [], [], []
     used_plates = {r['plate'] for r in records if r.get('plate')}
@@ -389,11 +389,12 @@ def replace_slots(b, choices, reserved_items=()):
         table = next(a for col, a, _ in fl.members(inv, inventory_spans[slot['inventory']][0])
                      if col == K_VEHICLES_LIST)
         values = dict(zip((VEHICLE_COLUMNS[i] for i in (2, 8, 9, 10, 11, 16)), (item, cfg, nick1, nick2, key, preset)))
+        signed_columns = _signed_vehicle_columns(inventory_tables[slot['inventory']][K_VEHICLES_LIST])
         for col, start, _ in fl.members(inv, table):
             if col in values:
                 arr, _ = next((a,z) for k,a,z in fl.members(inv,start) if k == '$data')
                 a,z = list(fl.elements(inv, arr))[slot['row']]
-                inv_patches.append((a,z,_fmt_int(values[col], int(inv[a:z]) < 0)))
+                inv_patches.append((a,z,_fmt_int(values[col], col in signed_columns)))
         logs.append({'what':'vehicle', 'label':'Garage slot ' + str(slot['row'] + 1), 'from':slot['label'], 'to':vehicledata.MODELS[mh][1]})
     replaced = {r['row'] for r in records if r['id'] in result_keys}
     for rec in records:
@@ -453,6 +454,12 @@ def read(b):
         return report
     except (money.SaveError, ValueError, KeyError, TypeError, IndexError, struct.error):
         return {'feature': FEATURE, 'records': [], 'canAdd': False, 'catalog': [], 'problem': 'vehicle_layout'}
+
+
+def _signed_vehicle_columns(table):
+    # Item IDs can be unsigned while SaveKeys in the same row are signed.
+    return {col for col, values in table.items() if col not in BOOL_COLS
+            and any(n < 0 for n in money._data(values))}
 
 
 def _fmt_int(v, signed):
@@ -637,20 +644,23 @@ def apply(b, changes, *, parking=None, reserved_items=()):
                 raise fl.FeatureError('bad_request')
             inv_text = save.text(money.SEC_INV)
             registered, flying_count = phone_list(inv_text)
+            inventories = json.loads(inv_text)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
             if parking is None:
                 pool = _find_vehicle_pool(inv_text)
             else:
                 nth = parking['inventory']
                 inv_text, parent = money._parent_index(inv_text, nth, int(parking['guid']))
-                inventory = json.loads(inv_text)[fl.CODE][fl.key(money.SEC_INV)][K_INVS][nth]
+                inventory = inventories[nth]
                 table = inventory[K_VEHICLES_LIST]
                 keys = money._data(table[VEHICLE_COLUMNS[11]])
                 pool = dict(nth=nth, parent_idx=parent, rows=len(keys), existing_keys={_u32(k) for k in keys},
                             existing_items=registered, free_slots=VEHICLE_LIMIT-len(keys),
                             items_free=money.ITEM_LIMIT-money.ITEM_RESERVE-money._inventory(inv_text,nth)['items_n'],
-                            signed=any(k < 0 for k in keys), radio=0)
+                            radio=0)
             if not pool:
                 raise fl.FeatureError('vehicle_layout')
+            table = inventories[pool['nth']][K_VEHICLES_LIST]
+            signed_columns = _signed_vehicle_columns(table)
             want_models = []
             for x in adds:
                 mh = vehicledata.MODEL_BY_ID.get(x)
@@ -700,41 +710,40 @@ def apply(b, changes, *, parking=None, reserved_items=()):
                 new_rec_chunks.append(json.dumps(rec_dict, separators=(',', ':')).encode('ascii'))
                 v_inv = money._inventory(inv_text, pool['nth'])
                 guid = money._fresh_guid(v_inv)
-                s_flag = pool['signed']
                 row_vals = {
                     '$0xb4bfeab1': b'%d' % guid,
                     '$0xc5730137': b'%d' % pool['parent_idx'],
-                    '$0xbe8e255c': _fmt_int(item, s_flag),
-                    '$0x12ae4287': _fmt_int(SLOT_VEHICLE_0, s_flag),
+                    '$0xbe8e255c': _fmt_int(item, VEHICLE_COLUMNS[2] in signed_columns),
+                    '$0x12ae4287': _fmt_int(SLOT_VEHICLE_0, VEHICLE_COLUMNS[3] in signed_columns),
                     '$0xe3fead7a': b'1',
                     '$0x63b44f39': b'true',
                     '$0x3ac987de': b'0',
                     '$0xc63eb2eb': b'0',
-                    '$0x851442d9': _fmt_int(cfg, s_flag),
+                    '$0x851442d9': _fmt_int(cfg, VEHICLE_COLUMNS[8] in signed_columns),
                     '$0xb3d46c50': b'0',
                     '$0xa5a2cfed': b'0',
-                    '$0xd65b1f97': _fmt_int(key, s_flag),
+                    '$0xd65b1f97': _fmt_int(key, VEHICLE_COLUMNS[11] in signed_columns),
                     '$0x28ce0fff': b'48',
                     '$0xfb1eff6a': b'0',
                     '$0xb4ca9f4d': b'0',
                     '$0xa0481ea1': b'0',
-                    '$0xcba9e511': _fmt_int(preset, s_flag),
+                    '$0xcba9e511': _fmt_int(preset, VEHICLE_COLUMNS[16] in signed_columns),
                     '$0x953769aa': b'true',
-                    '$0x6a775761': _fmt_int(pool['radio'], s_flag),
+                    '$0x6a775761': _fmt_int(pool['radio'], VEHICLE_COLUMNS[18] in signed_columns),
                 }
                 if uses_car_registration(mh):
-                    row_vals[VEHICLE_COLUMNS[2]] = _fmt_int(car_registration(occupied), s_flag)
+                    row_vals[VEHICLE_COLUMNS[2]] = _fmt_int(car_registration(occupied), VEHICLE_COLUMNS[2] in signed_columns)
                 if air:
-                    row_vals[VEHICLE_COLUMNS[9]] = _fmt_int(FLYING, s_flag)
-                    row_vals[VEHICLE_COLUMNS[10]] = _fmt_int(FLYING_WORDS[flying_count % len(FLYING_WORDS)], s_flag)
+                    row_vals[VEHICLE_COLUMNS[9]] = _fmt_int(FLYING, VEHICLE_COLUMNS[9] in signed_columns)
+                    row_vals[VEHICLE_COLUMNS[10]] = _fmt_int(FLYING_WORDS[flying_count % len(FLYING_WORDS)], VEHICLE_COLUMNS[10] in signed_columns)
                     flying_count += 1
                 if parking:
                     spot = PARKING_IDS[parking['position']]
-                    row_vals[VEHICLE_COLUMNS[3]] = _fmt_int(spot, s_flag)
+                    row_vals[VEHICLE_COLUMNS[3]] = _fmt_int(spot, VEHICLE_COLUMNS[3] in signed_columns)
                     row_vals[VEHICLE_COLUMNS[5]] = b'false'
                     if not parking['impound']:
-                        row_vals[VEHICLE_COLUMNS[7]] = _fmt_int(spot, s_flag)
-                        row_vals[VEHICLE_COLUMNS[14]] = _fmt_int(parking['property'], s_flag)
+                        row_vals[VEHICLE_COLUMNS[7]] = _fmt_int(spot, VEHICLE_COLUMNS[7] in signed_columns)
+                        row_vals[VEHICLE_COLUMNS[14]] = _fmt_int(parking['property'], VEHICLE_COLUMNS[14] in signed_columns)
                 inv_text, _ = _append_vehicle_row(inv_text, pool['nth'], row_vals)
                 log.append({'what': 'vehicle', 'label': 'Vehicle added (%s)' % name, 'from': '', 'to': plate})
             if new_rec_chunks:
