@@ -1,5 +1,6 @@
 {
-"All 16 delivery nicknames are in use. Remove a named vehicle before adding another.": "16 个送车昵称都已占用。请先移除一辆使用昵称的载具，再添加新车。",
+"No unused motorcycle registration is available for this vehicle.": "可用的摩托车登记标识已用完。",
+"All available numbered delivery names for this model are in use.": "该车型可用的送车名称和编号都已占用。",
 "All vehicles": "全部车型",
 "Vehicle category": "载具分类",
 "P-996 LAZER": "天煞 P-996 LAZER",
@@ -35,7 +36,7 @@
 "No matching stock vehicles.": "没有符合条件的车型。",
 "Undo edits to this vehicle before replacing it.": "要替换这辆车，请先撤销它的车牌或车况修改。",
 "After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.": "飞车兄弟送来天煞后，先上飞机，选好武器，再启动起飞。起飞后可能无法切换武器。目前只实测了天煞。",
-"If Scooter Brothers cannot deliver your vehicle, try again in an open area.": "如果飞车兄弟无法送达你的载具，请到开阔地带重新召唤。",
+"Summon from inside a vehicle in an open area. If the camera gets stuck pointing up, wait about 30 seconds for the delivery to time out; you can stay in the game.": "建议先坐进一辆车，再到空旷处呼叫飞车兄弟，可减少召唤异常。如果视角翻向上方转不回来，请等待约 30 秒，让送车请求自动超时，无需退出游戏。",
 "Impound": "扣押场",
 "Ambient garage": "场景车库",
 "Other parked vehicles": "其他已停放载具",

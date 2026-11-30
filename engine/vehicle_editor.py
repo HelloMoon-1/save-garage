@@ -286,11 +286,12 @@ def garage_slots(inv, records):
             and sum(r['id'] == slot['key'] for r in records) == 1]
 
 
-# Phone-list nickname hashes from Neon Tide builds.rs (NICK_FLYING / NICK_WORDS).
-FLYING = 85_553_288
-FLYING_WORDS = (1_404_761_145, 3_911_333_855, 3_707_569_851, 3_418_122_854, 2_176_810_729, 448_402_357,
-                240_150_593, 416_972_973, 990_643_568, 2_496_602_763, 2_190_640_229, 3_109_335_733,
-                3_021_738_190, 4_135_797_467, 2_927_573_053, 1_120_149_194)
+# Resolved in the game's core/0898 text table, alongside the original phone nickname words.
+# Most vehicle name labels are their model hash. These two use different labels.
+PHONE_MODEL_LABELS = {0x2A54C47D: 0x881B4B5A, 0x8316534F: 0xD88841AB}
+# The second nickname field is a text label, not a literal integer. Zero leaves it blank.
+PHONE_SUFFIXES = (0, 0x71223CDD, 0x3498C3BB, 0xE640A70C, 0x182B0AE0, 0x49ECEE63,
+                 0x919FFDC8, 0x7B5ED146, 0x3483A25F, 0xB3775D4C)
 
 
 def phone_list(inv):
@@ -304,30 +305,32 @@ def phone_list(inv):
         second = money._data(rows.get(VEHICLE_COLUMNS[10]))
         if len(first) != len(second):
             raise fl.FeatureError('vehicle_layout')
-        names.update(_u32(word) for prefix, word in zip(first, second) if _u32(prefix) == FLYING)
+        names.update((_u32(prefix), _u32(word)) for prefix, word in zip(first, second) if prefix)
     return items, names
 
 
-def reserve_phone_name(names):
-    for word in FLYING_WORDS:
-        if not names[word]:
-            names[word] += 1
-            return FLYING, word
+def reserve_phone_name(names, model_hash):
+    label = PHONE_MODEL_LABELS.get(model_hash, model_hash)
+    for suffix in PHONE_SUFFIXES:
+        pair = (label, suffix)
+        if not names[pair]:
+            names[pair] += 1
+            return pair
     raise fl.FeatureError('vehicle_names_full')
 
 
-def uses_car_registration(model_hash):
+def uses_bike_registration(model_hash):
     return (vehicledata.STOCK_BUILDS[model_hash][3]
             or vehicledata.MODELS[model_hash][2] in {'Military', 'Plane', 'Helicopter'})
 
 
-def car_registration(occupied):
+def bike_registration(occupied):
     for mh, build in vehicledata.STOCK_BUILDS.items():
-        if (vehicledata.MODELS[mh][2] == 'Sedan' and vehicledata.MODELS[mh][3]
+        if (vehicledata.MODELS[mh][2] == 'Motorcycle' and vehicledata.MODELS[mh][3]
                 and build[4] and not build[3] and build[2] not in occupied):
             occupied.add(build[2])
             return build[2]
-    raise fl.FeatureError('vehicle_limit')
+    raise fl.FeatureError('vehicle_bike_ids_full')
 
 
 def replace_slots(b, choices, reserved_items=()):
@@ -350,7 +353,7 @@ def replace_slots(b, choices, reserved_items=()):
         if not isinstance(choice, dict) or not isinstance(choice.get('model'), str):
             raise fl.FeatureError('bad_request')
         build = vehicledata.STOCK_BUILDS.get(vehicledata.MODEL_BY_ID.get(choice['model']))
-        if build and not uses_car_registration(vehicledata.MODEL_BY_ID[choice['model']]):
+        if build and not uses_bike_registration(vehicledata.MODEL_BY_ID[choice['model']]):
             if build[2] in original_items:
                 raise fl.FeatureError('unknown_vehicle')
             occupied_items.add(build[2])  # Reserve ground models also requested in this batch.
@@ -379,12 +382,12 @@ def replace_slots(b, choices, reserved_items=()):
         nick1, nick2 = 0, 0
         # A replacement frees this row's old name. Other rows may still share it.
         source_table = inventory_tables[slot['inventory']][K_VEHICLES_LIST]
-        if _u32(money._data(source_table[VEHICLE_COLUMNS[9]])[slot['row']]) == FLYING:
-            old_word = _u32(money._data(source_table[VEHICLE_COLUMNS[10]])[slot['row']])
-            names[old_word] -= 1
-        if uses_car_registration(mh):
-            item = car_registration(occupied_items)
-            nick1, nick2 = reserve_phone_name(names)
+        old_name = tuple(_u32(money._data(source_table[VEHICLE_COLUMNS[c]])[slot['row']]) for c in (9, 10))
+        if old_name[0]:
+            names[old_name] -= 1
+        if uses_bike_registration(mh):
+            item = bike_registration(occupied_items)
+            nick1, nick2 = reserve_phone_name(names, mh)
         idx = slot['record']
         old = _payload(rows[idx])
         footer = struct.unpack_from('<I', old, len(old) - 8)[0]
@@ -457,7 +460,7 @@ def read(b):
                 mid, name, cls, road = info
                 catalog.append({
                     'id': mid, 'modelHash': f'{mh:08x}', 'label': name, 'class': cls,
-                    'air': air, 'sure': sure, 'owned': mh in owned_models or (not uses_car_registration(mh) and item in registered),
+                    'air': air, 'sure': sure, 'owned': mh in owned_models or (not uses_bike_registration(mh) and item in registered),
                 })
             catalog.sort(key=lambda x: (x['class'], x['label']))
             report['canAdd'] = pool is not None and pool['free_slots'] > 0 and pool['items_free'] > 0
@@ -536,7 +539,7 @@ def apply(b, changes, *, parking=None, reserved_items=()):
             recipe = vehicledata.STOCK_BUILDS.get(vehicledata.MODEL_BY_ID.get(c['model']))
             if not recipe:
                 raise fl.FeatureError('unknown_vehicle')
-            if not uses_car_registration(vehicledata.MODEL_BY_ID[c['model']]):
+            if not uses_bike_registration(vehicledata.MODEL_BY_ID[c['model']]):
                 reserved.add(recipe[2])
         result, log = replace_slots(b, changes['replace'], reserved) if changes.get('replace') else (b, [])
         for c in parks:
@@ -690,9 +693,9 @@ def apply(b, changes, *, parking=None, reserved_items=()):
                     want_models.append(mh)
             owned_models = {int(r['modelHash'], 16) for r in info.values() if r.get('modelHash')}
             to_add = [mh for mh in want_models if mh not in owned_models and
-                      (uses_car_registration(mh) or vehicledata.STOCK_BUILDS[mh][2] not in registered)]
+                      (uses_bike_registration(mh) or vehicledata.STOCK_BUILDS[mh][2] not in registered)]
             occupied = registered.union(reserved_items, (vehicledata.STOCK_BUILDS[mh][2]
-                                        for mh in to_add if not uses_car_registration(mh)))
+                                        for mh in to_add if not uses_bike_registration(mh)))
             if len(to_add) > pool['free_slots']:
                 raise fl.FeatureError('vehicle_limit')
             if len(to_add) > pool['items_free']:
@@ -746,9 +749,9 @@ def apply(b, changes, *, parking=None, reserved_items=()):
                     '$0x953769aa': b'true',
                     '$0x6a775761': _fmt_int(pool['radio'], VEHICLE_COLUMNS[18] in signed_columns),
                 }
-                if uses_car_registration(mh):
-                    row_vals[VEHICLE_COLUMNS[2]] = _fmt_int(car_registration(occupied), VEHICLE_COLUMNS[2] in signed_columns)
-                    first, second = reserve_phone_name(names)
+                if uses_bike_registration(mh):
+                    row_vals[VEHICLE_COLUMNS[2]] = _fmt_int(bike_registration(occupied), VEHICLE_COLUMNS[2] in signed_columns)
+                    first, second = reserve_phone_name(names, mh)
                     row_vals[VEHICLE_COLUMNS[9]] = _fmt_int(first, VEHICLE_COLUMNS[9] in signed_columns)
                     row_vals[VEHICLE_COLUMNS[10]] = _fmt_int(second, VEHICLE_COLUMNS[10] in signed_columns)
                 if parking:
