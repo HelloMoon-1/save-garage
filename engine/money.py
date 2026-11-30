@@ -107,6 +107,11 @@ def _load(b):
     return ents, secs, gaps, b[:ents[0][3]], b[end:end + 4]
 
 
+def jsav_padding(body_end):
+    # The game terminates the JSON with NUL and aligns the file to 16 bytes.
+    return bytes(16 - body_end % 16)
+
+
 def _rebuild(head, ents, secs, gaps, tail, min_len):
     out = bytearray(head)
     for i, s in enumerate(secs):
@@ -117,7 +122,7 @@ def _rebuild(head, ents, secs, gaps, tail, min_len):
     out += tail
     for i, e in enumerate(ents):
         struct.pack_into('<IIIII', out, 16 + 20 * i, *e)
-    out += b'\0' * ((-len(out)) % 16)
+    out += jsav_padding(len(out))
     if len(out) < min_len:
         out += b'\0' * (min_len - len(out))
     return bytes(out)

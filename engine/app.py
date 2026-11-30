@@ -1628,7 +1628,7 @@ def job_patch(slot_file, edits):
         # Export the meaningful bytes with normal 16-byte alignment.
         entries, _, _, _, tail = money._load(data)
         end = max(start + size for _, _, _, start, size in entries) + len(tail)
-        data = data[:end] + bytes((-end) % 16)
+        data = data[:end] + money.jsav_padding(end)
         tmp.write_bytes(data)
         os.replace(tmp, folder / slot['inner'])
         with LOCK:
