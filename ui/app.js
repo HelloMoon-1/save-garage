@@ -2374,7 +2374,8 @@
     }));
     const other = slots.filter(s => !groups.some(g => g.slots.includes(s)));
     if (other.length) groups.push({id: 'other', name: T('Other parked vehicles'), slots: other, free: [], occupied: other.map(s => s.row)});
-    const selected = groups.find(g => g.id === S.garageSelection?.[slot.file]) || groups.find(g => g.slots.length) || groups.find(g => g.free.length) || groups[0];
+    const selected = groups.find(g => g.id === S.garageSelection?.[slot.file]) || groups.find(g => !g.impound && g.slots.length)
+      || groups.find(g => !g.impound && g.free.length) || groups.find(g => g.slots.length || g.free.length) || groups[0];
     let picker = '<p>No parked vehicle slots found.</p>';
     S.activeGarageSpace = null;
     if (selected) {
@@ -2400,7 +2401,7 @@
           ${garageFilters(report)}<div id="garage-catalog">${garageCatalog(report, draft, target)}</div>`;
       }
     }
-    return head + `<p>${esc(T('For military vehicles, aircraft and vehicles the game normally refuses to park, use a non-residential space such as an impound. Parking them at home can cause delivery or camera problems.'))}</p><p>${esc(T('After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.'))}</p><p>${esc(T('Summon from inside a vehicle in an open area. If the camera gets stuck pointing up, wait about 30 seconds for the delivery to time out; you can stay in the game.'))}</p>`
+    return head + `<p>${esc(T('For Scooter Brothers delivery, keep the vehicle in a garage where delivery has worked in this save. Vehicles parked in an impound may be unavailable by phone.'))}</p><p>${esc(T('After Scooter Brothers delivers the P-996 LAZER, enter it and select a weapon before starting the engine. Switching weapons in flight may be unavailable. Only the LAZER has been tested.'))}</p><p>${esc(T('Summon from inside a vehicle in an open area. If the camera gets stuck pointing up, wait about 30 seconds for the delivery to time out; you can stay in the game.'))}</p>`
       + picker + `<div class="group"><h3>${esc(T('Saved vehicles'))}</h3>${garageRecords(report, draft)}</div>`;
   }
 
@@ -3826,8 +3827,11 @@
         el.checked = false; toast(T('Undo edits to this vehicle before replacing it.')); return;
       }
       const model = S.veh[S.slot]?.catalog.find(v => v.id === el.dataset.garageModel);
-      if (el.checked && model && !t.destination.impound && garageNeedsParkingWarning(model)) {
-        if (!confirm(t.destination.name + ' · ' + model.label + '\n\n' + T('The garage type is residential or unverified. This vehicle may cause problems here. Park it here anyway?'))) {
+      if (el.checked && model && (t.destination.impound || garageNeedsParkingWarning(model))) {
+        const warning = t.destination.impound
+          ? T('Vehicles parked in an impound may be unavailable through Scooter Brothers. Use this impound space anyway?')
+          : T('Delivery of this special vehicle can depend on the garage. Use this space anyway?');
+        if (!confirm(t.destination.name + ' · ' + model.label + '\n\n' + warning)) {
           el.checked = false;
           return;
         }

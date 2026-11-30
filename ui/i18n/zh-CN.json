@@ -1,6 +1,7 @@
 {
-"For military vehicles, aircraft and vehicles the game normally refuses to park, use a non-residential space such as an impound. Parking them at home can cause delivery or camera problems.": "天煞等军用载具、飞行载具，以及游戏里通常无法入库的车型，建议存到扣押场等非住宅车位。存到家里可能出现召唤失败、视角卡住等问题。",
-"The garage type is residential or unverified. This vehicle may cause problems here. Park it here anyway?": "这是住宅车库，或用途尚未确认的车库。把这辆载具放在这里可能出现异常。仍要存入这个车位吗？",
+"For Scooter Brothers delivery, keep the vehicle in a garage where delivery has worked in this save. Vehicles parked in an impound may be unavailable by phone.": "需要飞车兄弟送车时，建议保留本档里已经成功召唤过这辆车的车库。停在扣押场的载具可能无法通过电话召唤。",
+"Delivery of this special vehicle can depend on the garage. Use this space anyway?": "这类特殊载具能否召唤可能取决于车库。仍要存入这个车位吗？",
+"Vehicles parked in an impound may be unavailable through Scooter Brothers. Use this impound space anyway?": "停在扣押场的载具可能无法通过飞车兄弟召唤。仍要存入这个扣押场车位吗？",
 "No unused motorcycle registration is available for this vehicle.": "可用的摩托车登记标识已用完。",
 "All available numbered delivery names for this model are in use.": "该车型可用的送车名称和编号都已占用。",
 "All vehicles": "全部车型",
