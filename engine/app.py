@@ -29,7 +29,7 @@ else:
 DATA = APP_SUPPORT / 'MoonSlot' if DESKTOP else ROOT / 'data'
 # GarlicTransfer (Electron) user-data folder, used to reuse a pairing it already made.
 GT_DIR = Path.home() / 'Library' / 'Application Support' / 'garlic-transfer' if MAC else Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
-VERSION = '1.36.4'
+VERSION = '1.36.5'
 MAX_RECOVERY = 32 * 1024 * 1024
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
@@ -1581,6 +1581,10 @@ def patch_edits(body):
         import world
         allowed = set(WORLD_KEYS) | {f'{owner}_{field}' for owner in world.OWNERS for field in world.CAPACITY}
         edits['world'] = {k: v for k, v in body['world'].items() if v is not None and (k in allowed or k.startswith('research_'))}
+    if body.get('vehicles'):
+        if not isinstance(body['vehicles'], dict):
+            raise ValueError('vehicles must be an object')
+        edits['vehicles'] = body['vehicles']
     return edits
 
 
@@ -2414,6 +2418,15 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, savebrowse.node(b, int(q['section'][0], 16), p, int((q.get('offset') or ['0'])[0]), 200))
             except Exception as e:
                 return self._send(400, {'error': 'bad_request', 'detail': repr(e)[:300]})
+        if path == '/api/vehicles':                     # Garage: vehicle records (plates, lights, condition, fuel) and stock vehicle catalog
+            slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
+            if not slot:
+                return self._send(404, {'error': 'no_slot'})
+            try:
+                import vehicle_editor
+                return self._send(200, vehicle_editor.read(slot_bytes(slot)))
+            except Exception as e:
+                return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
         if path == '/api/world':                        # time of day, health and armour, the characters, levels, capacities and the map
             slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
             if not slot:
