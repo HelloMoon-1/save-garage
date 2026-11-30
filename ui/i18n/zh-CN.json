@@ -1,4 +1,11 @@
 {
+"Garage": "车库",
+"Repair lights": "修复车灯",
+"Reset condition": "重置车况",
+"Refuel / reset block 5": "补充燃油 / 重置状态",
+"Filter stock vehicles": "筛选原厂车型",
+"Filter vehicles by name or class (e.g. Sports, Super, Bike)": "按车型名称或类别搜索",
+"Inspect saved vehicles, change license plates (with CRC32 verification), repair headlights, reset condition or fuel state, and add native stock vehicles to your street vehicle pool (max 40). Adapted from ViceHex and Neon Tide — test on a spare save slot first.": "查看存档车辆，修改车牌（校验 CRC32）、修复车灯、重置车况或燃油，并可添加原厂车辆（车辆池上限 40 辆）。移植自 ViceHex 和 Neon Tide，请先用备用槽位测试。",
 "Reuse a matching download from this computer": "复用这台电脑上匹配的备份",
 "If you sent saves from another computer or data folder, keep this off. The PS5 can keep the same date and size after a transfer, so an older copy could replace your newer progress.": "如果用其他电脑或数据目录回传过存档，请保持关闭。回传后 PS5 可能保留原来的时间和大小，复用旧备份可能覆盖较新的进度。",
 "Recovered copy": "恢复副本",

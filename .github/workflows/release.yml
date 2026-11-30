@@ -34,6 +34,10 @@ jobs:
             echo "::error::Expected a version tag such as v1.14.0-zh.1"
             exit 1
           fi
+          if [[ "$GITHUB_REF_NAME" != beta || "$RELEASE_TAG" != "v$(sed -n "s/^VERSION = '\([^']*\)'.*/\1/p" engine/app.py)" || "$RELEASE_TAG" != *-beta.* ]]; then
+            echo "::error::Expected the beta branch and matching beta version."
+            exit 1
+          fi
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG"; then
             echo "::error::Tag already exists. Choose a new release tag."
             exit 1
@@ -91,5 +95,5 @@ jobs:
             cp "docs/releases/$RELEASE_TAG.md" "$RUNNER_TEMP/release-notes.md"
           fi
           gh release create "$RELEASE_TAG" build_out/release/* \
-            --latest --target "$GITHUB_SHA" --title "GTA6 剧情存档编辑器 $RELEASE_TAG" \
+            --prerelease --latest=false --target "$GITHUB_SHA" --title "GTA6 剧情存档编辑器 $RELEASE_TAG" \
             --notes-file "$RUNNER_TEMP/release-notes.md"

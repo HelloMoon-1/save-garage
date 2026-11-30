@@ -406,6 +406,15 @@ def apply(b, edits, *, task_reference=None):
                 except (KeyError, ValueError, TypeError, IndexError) as e:
                     raise SaveError('bad_request') from e
                 log += plog
+    if edits.get('vehicles'):
+        import vehicle_editor
+        try:
+            b, vlog = vehicle_editor.apply(b, edits['vehicles'])
+        except SaveError:
+            raise
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            raise SaveError('bad_request') from e
+        log += vlog
     return b, log
 
 

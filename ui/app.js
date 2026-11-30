@@ -24,7 +24,7 @@
     edit: ['texture-night-city-1600.webp', '50% 62%'], send: ['place-port-gellhorn-1600.webp', '30% 40%']};
   // the Edit step's sections, as round buttons: [tab, name, icon]; Overview shows Lucia, Jason and the bank
   const SECTIONS = [['overview', 'Overview', 'gauge'], ['known', 'Known save fields', 'data'], ['personal', 'Player attributes', 'stats'], ['money', 'Money', 'cash'], ['ammo', 'Ammo', 'ammo'], ['stats', 'Stats', 'stats'],
-    ['completion', 'Completion', 'checklist'], ['world', 'World', 'world'], ['all', 'All stats', 'search'], ['data', 'Save data', 'data'], ['trophies', 'Trophies', 'trophy']];
+    ['completion', 'Completion', 'checklist'], ['world', 'World', 'world'], ['garage', 'Garage', 'car'], ['all', 'All stats', 'search'], ['data', 'Save data', 'data'], ['trophies', 'Trophies', 'trophy']];
   // weapon and vehicle pictures (art/pictures.js, from the art manifests; credited in the Image credits view and art/CREDITS.md)
   const ART = window.SG_ART || {weapons: {}, vehicles: {}, credits: {weapons: [], vehicles: []}};
   const WEAPON_BY_NAME = Object.fromEntries(Object.values(ART.weapons).map(w => [w[0].toLowerCase(), w]));
@@ -84,6 +84,9 @@
     incomplete_backup: 'The local backup is incomplete. Keep the saves on your PS5 and download them again.',
     recovery_import_failed: 'The recovered image failed verification. Your previous local session is still available.',
     recovery_interrupted: 'Recovery stopped before the new session was saved.',
+    save_vehicle_layout: 'This save’s vehicle records don’t look the way Save Garage expects, so vehicles are left alone.',
+    save_vehicle_limit: 'Your street vehicle pool is full (maximum 40 vehicles). Remove a vehicle in the game before adding more.',
+    save_unknown_vehicle: 'That vehicle model isn’t in the built-in stock catalog.',
     upload_incomplete: 'Only part of the save reached the PS5. Your backup is safe, so send it again.',
     no_story_slot: 'No story save was found. Save once in story mode, then try again.',
     // sending to another account on the PS5: GarlicSaves' resign failed, or the copy didn't check out (nothing was sent)
@@ -273,7 +276,7 @@
       S.copyOpen = false; S.copyTo = {};
       const keepDrafts = st.recoveredFrom && st.recoveredFrom === S.state?.draftSession
         ? Object.fromEntries(Object.entries(S.drafts).filter(([file]) => file !== st.recoveredSlot)) : {};
-      S.sig = sig; S.known = {}; S.detail = {}; S.stats = {}; S.comp = {}; S.world = {}; S.sd = {}; S.stuntSel = {}; S.stuntKeys = {}; S.drafts = keepDrafts;
+      S.sig = sig; S.veh = {}; S.known = {}; S.detail = {}; S.stats = {}; S.comp = {}; S.world = {}; S.sd = {}; S.stuntSel = {}; S.stuntKeys = {}; S.drafts = keepDrafts;
       const slots = sortedSlots(st);
       S.deleted = false;
       S.slot = job.kind === 'recover' && slots.some(x => x.file === S.slot) ? S.slot : slots[0]?.file || null;
@@ -855,6 +858,7 @@
 
   function panel(s) {
     if (!SECTIONS.some(([id]) => id === S.tab) || S.tab === 'overview') return panelOverview(s);
+    if (S.tab === 'garage') return S.veh[s.file]?.failed ? failed(S.veh[s.file].failed) : S.veh[s.file] ? panelGarage(s) : loading('Reading vehicles…');
     if (S.tab === 'trophies') return panelTrophies(s);
     if (S.tab === 'money') return panelMoney(s);
     const d = S.detail[s.file];
@@ -944,11 +948,17 @@
   // ---- drafts: what the user wants each save to look like, always relative to the original save
   function seedDraft(s) {
     if (S.drafts[s.file]) return;
-    const d = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}, repairOn: {}};
+    const d = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, vehicles: {edits: {}, add: []}, stacksOn: {}, repairOn: {}};
     const a = s.applied || {};
     if (a.world) d.world = normalizeWorld(JSON.parse(JSON.stringify(a.world)));
     if (a.completion) d.completion = JSON.parse(JSON.stringify(a.completion));
     if (a.guns) d.guns = JSON.parse(JSON.stringify(a.guns));
+    if (Array.isArray(a.vehicles)) {
+      for (const c of a.vehicles) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
+    } else if (a.vehicles && typeof a.vehicles === 'object') {
+      for (const c of a.vehicles.edits || []) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
+      d.vehicles.add = [...(a.vehicles.add || [])];
+    }
     for (const c of a.raw || []) d.raw[rawKey(c.section, c.path)] = c;
     for (const c of a.money || []) {
       d.money[`${c.inv}:${c.idx}`] = c;
@@ -961,13 +971,24 @@
   }
 
   const rawKey = (sec, path) => sec + ':' + JSON.stringify(path);
-  const draftOf = file => S.drafts[file] || (S.drafts[file] = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, stacksOn: {}, repairOn: {}});
+  const draftOf = file => S.drafts[file] || (S.drafts[file] = {money: {}, ammo: {}, stats: {}, world: {}, raw: {}, completion: {}, guns: {}, vehicles: {edits: {}, add: []}, stacksOn: {}, repairOn: {}});
   // the bank's experimental extra stacks, ticked for this bank field ("inv:idx"); its changes then carry stacks: true
   const stacksOn = (file, key) => !!draftOf(file).stacksOn?.[key];
   // the BuckMe limit fix for this bank field: its change carries repair: true, and stays a change at the same amount
   const repairOn = (file, key) => !!draftOf(file).repairOn?.[key];
+  const vehPayload = v => {
+    const edits = Object.values(v?.edits || {}), add = [...(v?.add || [])];
+    return edits.length || add.length ? {edits, add} : null;
+  };
+  const vehKey = v => {
+    if (!v) return '';
+    const edits = Array.isArray(v) ? v : Object.values(v.edits || {});
+    const add = Array.isArray(v) ? [] : [...(v.add || [])].sort();
+    return JSON.stringify([edits.map(c => [c.row, c.newValue ?? c.value, !!c.repairLights, !!c.resetCondition, !!c.resetNormalized]).sort(), add]);
+  };
+  const vehCount = v => Array.isArray(v) ? v.length : Object.keys(v?.edits || {}).length + (v?.add || []).length;
   const draftList = d => ({money: Object.values(d.money), ammo: Object.values(d.ammo), stats: Object.values(d.stats), world: {...(d.world || {})},
-                           raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {}))});
+                           raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {})), vehicles: vehPayload(d.vehicles)});
   // the Completion parts the 100% checklist counts, one change each
   const COMP_PARTS = ['compendium', 'discovery', 'challenges', 'gyms', 'activities', 'robberies', 'fencing', 'activities2', 'hoops', 'vehicles', 'collectibles'];
   const partCount = c => COMP_PARTS.filter(k => c && c[k]).length;
@@ -991,7 +1012,7 @@
   // guns to add: {lucia: [weapon ids], jason: [...]}, each gun one change
   const gunCount = g => Object.values(g || {}).reduce((n, v) => n + (v || []).length, 0);
   const editCount = (d, file) => Object.keys(d.money).length + Object.keys(d.ammo).length + Object.keys(d.stats).length + worldCount(d.world)
-                         + Object.keys(d.raw || {}).length + compCount(d.completion, file) + gunCount(d.guns);
+                         + Object.keys(d.raw || {}).length + compCount(d.completion, file) + gunCount(d.guns) + vehCount(d.vehicles);
   const stable = v => v && typeof v === 'object' && !Array.isArray(v) ? `{${Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',')}}` : JSON.stringify(v);
   function normalizeWorld(world) {
     const w = {...world};
@@ -1005,7 +1026,7 @@
   const worldKey = w => stable(normalizeWorld(w));
   const gunsKey = g => stable(Object.fromEntries(Object.entries(g || {}).filter(([, v]) => (v || []).length).map(([k, v]) => [k, [...v].sort()])));
   const norm = e => JSON.stringify(['money', 'ammo', 'stats'].map(k => (e?.[k] || []).map(c => [c.inv, c.idx, c.group, c.row, c.newValue]).sort())) + worldKey(e?.world)
-    + JSON.stringify((e?.raw || []).map(c => [rawKey(c.section, c.path), c.newValue]).sort()) + worldKey(e?.completion) + gunsKey(e?.guns);
+    + JSON.stringify((e?.raw || []).map(c => [rawKey(c.section, c.path), c.newValue]).sort()) + worldKey(e?.completion) + gunsKey(e?.guns) + vehKey(e?.vehicles);
   const dirty = s => norm(draftList(draftOf(s.file))) !== norm(s.applied);
 
   // a numeric input cell. kind: money|ammo|stat; init = value shown in the field
@@ -2273,6 +2294,91 @@
     S.mainKey = ''; renderMain(); renderPending(); renderCounts();
   }
 
+  function panelGarage(s) {
+    const V = S.veh[s.file], d = draftOf(s.file);
+    const dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
+    const head = `<div class="section-head"><h2>Garage</h2>${riskTag('experimental')}
+        <p>Inspect saved vehicles, change license plates (with CRC32 verification), repair headlights, reset condition or fuel state, and add native stock vehicles to your street vehicle pool (max 40). Adapted from ViceHex and Neon Tide — test on a spare save slot first.</p></div>`;
+    if (V.problem) return head + `<div class="callout">${esc(ERR['save_' + V.problem] || ERR.save_vehicle_layout)}</div>`;
+    const recs = V.records || [];
+    const recRows = !recs.length ? empty('No vehicle records were found in this save.', 'car')
+      : `<div class="fields">${recs.map(r => {
+          const dr = dv.edits[r.row], plate = dr?.newValue ?? (r.plate ?? '');
+          const name = r.label || (r.model ? r.model : `Vehicle #${r.row + 1}`);
+          const meta = [r.class, r.layout ? `${r.layout} record` : null, r.crcValid ? 'CRC OK' : 'CRC invalid',
+            r.lightCandidates?.length ? `${r.lightCandidates.length} broken light${r.lightCandidates.length === 1 ? '' : 's'}` : null,
+            r.normalizedState != null ? `fuel/state ${nf2.format(r.normalizedState)}` : null].filter(Boolean).join(' · ');
+          const plateCtl = r.editable
+            ? `<div class="cell narrow ${dr && plate !== r.plate ? 'changed' : ''}"><label for="vp-${r.row}">License plate</label>
+                <span class="with-unit"><input id="vp-${r.row}" class="plate-input" type="text" maxlength="8" autocomplete="off" value="${esc(plate)}" data-veh-plate="${r.row}" data-orig="${esc(r.plate || '')}"></span>
+                <span class="was">${dr && plate !== r.plate ? 'was ' + esc(r.plate) : ''}</span></div>`
+            : (r.plate ? `<span class="note">Plate: <strong data-no-i18n>${esc(r.plate)}</strong> (read-only)</span>` : '');
+          const actMode = dr?.repairLights ? 'repairLights' : dr?.resetCondition ? 'resetCondition' : dr?.resetNormalized ? 'resetNormalized' : '';
+          const acts = [
+            r.repairable ? `<button class="btn small${actMode === 'repairLights' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="repairLights">${actMode === 'repairLights' ? 'Will repair lights' : 'Repair lights'}</button>` : '',
+            r.conditionResettable ? `<button class="btn small${actMode === 'resetCondition' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="resetCondition">${actMode === 'resetCondition' ? 'Will reset condition' : 'Reset condition'}</button>` : '',
+            r.normalizedResettable ? `<button class="btn small${actMode === 'resetNormalized' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="resetNormalized">${actMode === 'resetNormalized' ? 'Will refuel / reset' : 'Refuel / reset block 5'}</button>` : '',
+            dr ? `<button class="btn small quiet" data-act="veh-action" data-row="${r.row}" data-mode="undo">Undo</button>` : ''
+          ].filter(Boolean).join('');
+          return `<div class="field"><div class="name"><span data-no-i18n>${esc(name)}</span><span class="veh-meta">${esc(meta || r.id || '')}</span></div>
+            <div class="inputs">${plateCtl}<div class="veh-acts">${acts || (!r.editable ? '<span class="note">No editable fields detected.</span>' : '')}</div></div></div>`;
+        }).join('')}</div>`;
+    let addBox = '';
+    if (V.catalog?.length) {
+      const picked = new Set(dv.add || []);
+      const pool = V.pool || {count: 0, limit: 40, free: 0};
+      addBox = `<div class="group"><div class="section-head"><h3>Add stock vehicles</h3>${riskTag('experimental')}
+          <p>Street vehicle pool: ${nf.format(pool.count)} of ${nf.format(pool.limit)} used (${nf.format(Math.max(0, pool.free - picked.size))} slots left after your ${picked.size} pick${picked.size === 1 ? '' : 's'}). ${V.canAdd ? 'Adds native stock vehicle builds directly into the vehicle pool.' : 'This save’s street vehicle pool is full or unavailable.'}</p></div>
+        ${V.canAdd ? `<div class="finder"><span class="search">${ic('search')}<input id="veh-find" type="search" placeholder="Filter vehicles by name or class (e.g. Sports, Super, Bike)" value="${esc(S.vehFind || '')}" data-veh-find="1" aria-label="Filter stock vehicles"></span></div>
+          <div id="veh-catalog">${vehCatalogHtml(V, dv)}</div>` : ''}</div>`;
+    }
+    return head + `<div class="group"><div class="section-head"><h3>Saved vehicles (${nf.format(recs.length)})</h3></div>${recRows}</div>` + addBox;
+  }
+
+  function vehCatalogHtml(V, dv) {
+    const picked = new Set(dv.add || []), pool = V.pool || {count: 0, limit: 40, free: 0};
+    const q = (S.vehFind || '').trim().toLowerCase();
+    const shown = (V.catalog || []).filter(v => !v.owned && (!q || v.label.toLowerCase().includes(q) || v.class.toLowerCase().includes(q) || v.id.toLowerCase().includes(q)));
+    const pic = v => { const a = ART.vehicles[v.id]; return a ? `<img src="art/vehicles/${esc(a[1])}" width="${a[2]}" height="${a[3]}" alt="" loading="lazy" decoding="async">` : ic('car'); };
+    if (!shown.length) return '<div class="empty">No matching stock vehicles.</div>';
+    return `<ul class="weapons guns">${shown.slice(0, 80).map(v => `<li class="${picked.has(v.id) ? 'on' : ''}"><label><input type="checkbox" data-veh-add="${esc(v.id)}" ${picked.has(v.id) ? 'checked' : ''} ${!picked.has(v.id) && picked.size >= pool.free ? 'disabled' : ''}>
+      <span class="pic">${pic(v)}</span><span class="nm" data-no-i18n>${esc(v.label)}</span><span class="kind">${esc(v.class)}</span></label></li>`).join('')}</ul>
+      ${shown.length > 80 ? `<p class="note">Showing first 80 of ${nf.format(shown.length)} matches. Filter above to narrow down.</p>` : ''}`;
+  }
+
+  function onVehPlate(el) {
+    const s = slotOf(S.slot), V = s && S.veh[s.file];
+    if (!s || !V) return;
+    const row = Number(el.dataset.vehPlate), rec = (V.records || []).find(r => r.row === row);
+    if (!rec) return;
+    const val = el.value.toUpperCase();
+    if (el.value !== val) el.value = val;
+    const trimmed = val.replace(/ +$/, '');
+    const ok = /^[A-Z0-9 ]{1,8}$/.test(trimmed) && /[A-Z]/.test(trimmed);
+    el.setAttribute('aria-invalid', ok ? 'false' : 'true');
+    const d = draftOf(s.file), dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
+    const cur = dv.edits[row] ? {...dv.edits[row]} : {row: rec.row, id: rec.id, crc: rec.crc, value: rec.plate, newValue: rec.plate, label: `License plate (${rec.label || rec.id})`};
+    if (ok) cur.newValue = trimmed; else cur.newValue = rec.plate;
+    const hasReset = !!(cur.repairLights || cur.resetCondition || cur.resetNormalized);
+    if (cur.newValue === rec.plate && !hasReset) delete dv.edits[row]; else dv.edits[row] = cur;
+    mark(el.closest('.cell'), ok && trimmed !== rec.plate, el);
+    renderPending(); renderCounts();
+  }
+
+  function onVehAdd(el) {
+    const s = slotOf(S.slot), V = s && S.veh[s.file];
+    if (!s || !V) return;
+    const id = el.dataset.vehAdd, d = draftOf(s.file), dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
+    const cur = new Set(dv.add || []);
+    if (el.checked) {
+      if (cur.size >= (V.pool?.free ?? 0)) { el.checked = false; toast(ERR.save_vehicle_limit); return; }
+      cur.add(id);
+    } else cur.delete(id);
+    dv.add = [...cur];
+    el.closest('li')?.classList.toggle('on', el.checked);
+    S.mainKey = ''; renderMain(); renderPending(); renderCounts();
+  }
+
   function panelTrophies(s) {
     const data = S.comp[s.file];
     if (!data) return '<div class="empty">Reading this save…</div>';
@@ -2313,6 +2419,10 @@
       renderCounts();
       return;
     }
+    if (S.tab === 'garage' && !S.veh[file]) {
+      try { S.veh[file] = await api('/api/vehicles?file=' + encodeURIComponent(file)); } catch (e) { S.veh[file] = {failed: e.code || 'request_failed'}; }
+      S.mainKey = ''; renderMain(); return;
+    }
     if (S.tab !== 'money' && S.tab !== 'trophies' && !S.detail[file]) {
       try { S.detail[file] = await api('/api/slot?file=' + encodeURIComponent(file)); } catch (e) { S.detail[file] = {failed: e.code || 'request_failed', featured: [], ammo: []}; }
       S.mainKey = ''; renderMain(); return;
@@ -2350,6 +2460,7 @@
     const n = {money: Object.keys(d.money).length, ammo: Object.keys(d.ammo).length + gunCount(d.guns), stats: 0, all: 0};
     const feat = new Set((S.detail[S.slot]?.featured || []).flatMap(f => f.entries.map(e => `${e.group}:${e.row}`)));
     const stunt = S.stuntKeys[S.slot] || new Set();
+    n.garage = vehCount(d.vehicles);
     n.trophies = d.completion.awards?.ids?.length || 0;
     n.completion = compCount(d.completion, S.slot) - (n.trophies ? 1 : 0); n.world = ['time', 'fog'].filter(k => d.world?.[k] != null).length;
     n.personal = worldCount(Object.fromEntries(Object.entries(d.world || {}).filter(([k]) => !['time', 'fog'].includes(k) && !k.startsWith('research_')))); n.data = Object.keys(d.raw || {}).length;
@@ -2891,12 +3002,22 @@
       ...cheatReview(cp.cheats, S.comp[s.file]?.cheats)].filter(Boolean);
     const gunList = Object.entries(d.guns || {}).filter(([, v]) => (v || []).length)
       .map(([k, v]) => ({label: `Guns added (${k === 'lucia' ? 'Lucia' : 'Jason'})`, value: '', newValue: v.length}));
+    const vehList = [
+      ...Object.values(d.vehicles?.edits || {}).map(c => ({
+        label: c.label || `Vehicle #${c.row + 1}`,
+        value: c.newValue !== c.value ? (c.value ?? '') : '',
+        newValue: [c.newValue !== c.value ? c.newValue : '', c.repairLights ? 'lights repaired' : '', c.resetCondition ? 'condition reset' : '', c.resetNormalized ? 'refueled' : ''].filter(Boolean).join(', ') || 'updated'
+      })),
+      ...(d.vehicles?.add || []).map(id => {
+        const cat = (S.veh[s.file]?.catalog || []).find(x => x.id === id);
+        return {label: `Add vehicle (${cat?.label || id})`, value: '', newValue: 'stock'};
+      })];
     const statList = Object.values(d.stats).map(change => {
       if (change.value !== change.newValue) return change;
       const level = now?.attributeLevels?.find(e => e.group === change.group && e.row === change.row);
       return level ? {...change, label: change.label + ' / ' + T('Physique level'), value: level.physique} : change;
     });
-    const list = [...Object.values(d.money), ...Object.values(d.ammo), ...gunList, ...statList, ...worldList, ...Object.values(d.raw || {}), ...compList];
+    const list = [...Object.values(d.money), ...Object.values(d.ammo), ...gunList, ...vehList, ...statList, ...worldList, ...Object.values(d.raw || {}), ...compList];
     const html = !n && !s.modified ? '' : !n && s.modified && !isDirty
       ? `<div class="sum">Edits waiting to be sent<small><span data-no-i18n>${esc(missionName(s))}.</span> They were saved earlier. Send them to the PS5, or undo them on the Send back step.</small></div>
          <div class="row"><button class="btn primary" data-act="go" data-view="send">Go to send back</button></div>`
@@ -3251,6 +3372,23 @@
       S.mainKey = ''; renderMain(); renderPending(); renderCounts();
       return;
     }
+    if (a === 'veh-action') {
+      const s = slotOf(S.slot), V = S.veh[s.file], d = draftOf(s.file);
+      const dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
+      const row = Number(b.dataset.row), mode = b.dataset.mode, rec = (V?.records || []).find(r => r.row === row);
+      if (!rec) return;
+      if (mode === 'undo') {
+        delete dv.edits[row];
+      } else {
+        const cur = dv.edits[row] ? {...dv.edits[row]} : {row: rec.row, id: rec.id, crc: rec.crc, value: rec.plate, newValue: rec.plate, label: `Vehicle (${rec.label || rec.id})`};
+        const wasOn = !!cur[mode];
+        delete cur.repairLights; delete cur.resetCondition; delete cur.resetNormalized;
+        if (!wasOn) cur[mode] = true;
+        const hasReset = !!(cur.repairLights || cur.resetCondition || cur.resetNormalized);
+        if (cur.newValue === rec.plate && !hasReset) delete dv.edits[row]; else dv.edits[row] = cur;
+      }
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts(); return;
+    }
     if (a === 'line-pick') {
       const file = S.slot, key = b.dataset.line, on = !linePicked(file, key);
       if (LINE_PICK[key]?.[0] === 'stunts') { setStunts(file, on ? openStunts(file) : []); return; }
@@ -3432,7 +3570,7 @@
       }
       return;
     }
-    if (a === 'reload') { const f = S.slot; delete S.known[f]; delete S.detail[f]; delete S.stats[f]; delete S.comp[f]; delete S.world[f]; delete S.sd[f]; delete S.preview[f]; S.mainKey = ''; renderMain(); return; }
+    if (a === 'reload') { const f = S.slot; delete S.veh[f]; delete S.known[f]; delete S.detail[f]; delete S.stats[f]; delete S.comp[f]; delete S.world[f]; delete S.sd[f]; delete S.preview[f]; S.mainKey = ''; renderMain(); return; }
     if (a === 'more') { S.find.limit += 300; $('#allrows').innerHTML = allRows(slotOf(S.slot)); return; }
     if (a === 'review') { S.reviewOpen = !S.reviewOpen; renderPending(); return; }
     if (a === 'discard') {
@@ -3469,7 +3607,7 @@
       if ($('#w-relationship-both[aria-invalid="true"]')) return;
       const s = slotOf(S.slot);
       const d = draftList(draftOf(s.file));
-      const none = !d.money.length && !d.ammo.length && !d.stats.length && !Object.keys(d.world).length && !d.raw.length && !compCount(d.completion, s.file) && !gunCount(d.guns);
+      const none = !d.money.length && !d.ammo.length && !d.stats.length && !Object.keys(d.world).length && !d.raw.length && !compCount(d.completion, s.file) && !gunCount(d.guns) && !vehCount(d.vehicles);
       if (none && !s.modified) return;
       if (none) {
         if (confirm(T('You removed every edit for this save. Put its original back instead?'))) act('/api/restore', {selectionId: S.state.selectionId}, () => { S.drafts = {}; });
@@ -3538,6 +3676,12 @@
     }
     if (el.dataset.world) onWorld(el);
     if (el.dataset.raw && el.type !== 'checkbox') onRaw(el);
+    if (el.dataset.vehPlate !== undefined) onVehPlate(el);
+    if (el.dataset.vehFind) {
+      S.vehFind = el.value;
+      const box = $('#veh-catalog'), s = slotOf(S.slot), V = s && S.veh[s.file];
+      if (box && V) box.innerHTML = vehCatalogHtml(V, draftOf(s.file).vehicles || {edits: {}, add: []});
+    }
     if (el.dataset.find === 'q') {
       S.find.q = el.value; S.find.limit = 150;
       clearTimeout(S.findT);
@@ -3585,6 +3729,7 @@
       return;
     }
     if (el.hasAttribute('data-map-reference')) { importMapReference(S.slot, el.files[0]); el.value = ''; return; }
+    if (el.dataset.vehAdd && el.type === 'checkbox') onVehAdd(el);
     if (el.dataset.gun && el.type === 'checkbox') onGun(el);
     if (el.id === 'cheat-flag') onCheatFlag(el);
     if (el.dataset.stacks && el.type === 'checkbox') onStacks(el);
