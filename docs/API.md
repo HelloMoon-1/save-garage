@@ -2,7 +2,19 @@
 
 Save Garage serves its web UI and a JSON API from the same address, `http://127.0.0.1:7283` by default. Requests
 are accepted only from allowed client networks (this computer by default) with a matching `Host` header, and POST
-bodies are JSON. Long tasks run in the background: a POST returns at once and progress appears in `state.job`.
+bodies are JSON (the [Xbox save](#xbox-saves-experimental-not-tested-on-an-xbox-yet) endpoints also take raw files). Long tasks run in the background: a POST returns at once and progress appears in `state.job`.
+
+A desktop app (the Windows or macOS program that shows the UI in its own window) starts the engine on a random port
+with `SAVEGARAGE_DESKTOP=1`, `SAVEGARAGE_NO_BROWSER=1`, `SAVEGARAGE_PORT`, `SAVEGARAGE_TOKEN` (32 to 128 of `A-Z a-z
+0-9 - _`) and `SAVEGARAGE_SHELL` (`<platform>/<version>`). With a token, every request must carry it: as the
+`X-SaveGarage-Token` header, or as the cookie `sg_session_<port>`, which `GET /?sg_token=<token>` sets (`HttpOnly`,
+`SameSite=Strict`) before it answers `303` to `/`. Requests without it get `403` `{"error": "forbidden"}` (a page
+request gets a short HTML page saying the page has closed). `state.shell` names the app, or is `null`.
+
+With `SAVEGARAGE_LIFELINE=stdin` as well (the macOS app), the engine's standard input is a pipe whose other end the
+app keeps: when it closes, because the app quit, crashed or was force-quit, the engine stops its helpers and exits.
+Such an engine doesn't quit by itself when no page has asked for `/api/state` for ten minutes, as other desktop
+starts do: its app decides how long it runs.
 
 ## GET /api/state
 
@@ -17,16 +29,26 @@ The whole app state, polled about once a second by the UI.
   "console": {"host": "192.168.1.20", "name": "PS5", "hostId": "AABBCCDDEEFF", "firmware": "14230000", "sameSubnet": true} | null,
   "paired": true,
   "network": {"ok": true, "proxy": false} | null,     // set after POST /api/network
-  "reuseSummary": {"localGroup": true, "sourceDate": "20261128-120000", "decrypted": 1, "total": 2},
+  "reuseSummary": {"localGroup": true, "sourceDate": "20261128-120000", "decrypted": 1, "total": 2} | null,   // see Download reuse
   "hasSession": true,                                 // a save has been downloaded
   "readyToUpload": false,                             // edits are saved and waiting to be sent
+  "selectionId": "5f2c0e9a71b84d3c6a0e1f27",          // what is open: see Saves on this computer (absent before anything is)
+  "localEdit": false,                                 // a decrypted file is open on its own (absent until one has been)
+  "draftSession": "a41e09c2d5b7f3e8016c4d9b",         // the open download, the same across restarts (with hasSession)
+  "snapshot": {"date": "20261125-074227", "sent": false, "older": false},   // the open download (not with localEdit)
+  "recoveredFrom": "9b0c…", "recoveredSlot": "sdimg_SAVEDATASARC0002",        // only in a recovery copy
+  "backupReady": true | false | null,                 // the backup check; null while a job runs
   "slots": [{
     "file": "sdimg_SAVEDATASARC0001",                 // or sdimg_sce_sdmemory, the autosave
     "subtitle": "Mission name",
-    "items": [{"inv": 0, "idx": 384, "kind": "bank", "value": 85000, "max": 223844, "maxStacks": 8723844, "spendable": 85000,
-               "stuck": 0, "boxMax": 223844, "stacks": 0, "stackCap": 100, "foreignBoxes": 0, "extraLimit": 0}],
+    "items": [{"inv": 0, "idx": 384, "kind": "bank", "value": 85000, "max": 500000, "maxStacks": 9000000, "spendable": 85000,
+               "stuck": 0, "boxMax": 500000, "stacks": 0, "stackCap": 100, "foreignBoxes": 0, "extraLimit": 0,
+               "tier": "gold", "extraRows": 0}],
     "ammo": [{"inv": 0, "idx": 120, "type": "rifle", "label": "Assault rifle ammo", "value": 280, "full": 300, "max": 300}],
+    "size": 1303232,                                  // the decrypted save's bytes (memory.dat or SARC000n)
+    "sizeLimit": 2080000 | null,                      // the Autosave's limit (null for a manual save): see below
     "modified": false,
+    "recovered": false,                               // holds a file from this computer (a recovery)
     "changes": [{"kind": "bank", "from": 5000, "to": 85000}],
     "applied": {"money": [], "ammo": [], "stats": []} | null
   }],
@@ -35,7 +57,7 @@ The whole app state, polled about once a second by the UI.
   "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged"}],   // story saves left out: "damaged" or "layout"
   "users": [{"id": "1447854d", "name": "Name"}],   // the users of the PS5 the session came from (its transfer data)
   "fileCount": 11,                                    // saves of the downloaded account, all of which go back to the PS5
-  "version": "1.36.11",
+  "version": "1.37.0",
   "canQuit": false,                                   // true in the desktop builds
   "update": {"auto": true, "mode": "install", "why": null, "flavour": "windows", "status": "ready", "current": "1.30.0",
              "latest": "1.30.1", "error": null, "progress": null, "total": null, "checked": 1795651200, "installed": null,
@@ -48,11 +70,29 @@ The whole app state, polled about once a second by the UI.
 `update` is the updater's state; see [Updates](#updates) below. `garlic` is the GarlicSaves sign-in; see
 [Signing in to GarlicSaves](#signing-in-to-garlicsaves).
 
+A save's `applied` (the edits saved) and `changes` (what they changed, which the Send step lists) are kept with the
+download when its edits are saved, in `mod/<file>.edits.json` and `mod/<file>.changes.json`, so a download picked up again
+after a restart has both; putting the save's original back (`/api/restore`) removes them.
+
+`size` is the save's size in bytes, and `sizeLimit` the most the Autosave (`sdimg_sce_sdmemory`) may have after an edit:
+2,080,000 bytes. The Autosave goes back to the PS5 in a `chives.dat` with a fixed 2 MiB slot, and a re-pack without
+compression (as GarlicSaves has done for some manual saves, about 0.4% over the save) would not fit much past that, so
+`/api/patch` refuses any Autosave edit whose result is bigger, with `save_autosave_too_big`. Manual saves have no such
+slot, so `sizeLimit` is `null` for them.
+
 ## GET /api/slot?file=…
 
-Editor data for one save: featured stats with the exact rows to edit, ammo and the weapons each character carries.
+Editor data for one save: featured stats with the exact rows to edit, ammo, consumables and the weapons each character
+carries.
 For the bank, `max` is what the bank's own money boxes hold at this point in the story, which shops spend from; an edit
-goes no higher unless it asks for the extra stacks (`stacks`, under `/api/patch` below). `maxStacks` is the limit with
+goes no higher unless it asks for the extra stacks (`stacks`, under `/api/patch` below). The game adds one own box per
+BuckMe tier, and `tier` names the highest the save has: `standard` ($15,000), `silver` ($100,000), `gold` ($500,000)
+or `black` ($2,000,000, the tier the game calls Premium and its own top limit: 15,000 + 85,000 + 400,000 + 1,500,000,
+one money row in each box).
+The game spends only a box's first row; `extraRows` counts the rows after it under the own boxes other than the
+$85,000 box (third-party editors put hundreds under the Premium box, which BuckMe shows as a $1,000,000,000 limit). Any
+bank edit empties them, so setting the bank to `max` makes it all spendable, and no stacks are ever added there.
+`maxStacks` is the limit with
 them: a $85,000 stack under the bank's $85,000 box for every inventory slot left above the 300 kept free, at most
 `stackCap` (100) stacks in all, and equal to `max` when the save has no $85,000 box yet. The stacks are experimental
 and may not be spendable (issue #8), and thousands of them made the game nearly freeze whenever it paid (issue #21);
@@ -78,12 +118,118 @@ ammo the character has without the weapon, a state no save has shown, so it is l
 `{"id": "5ea6e528", "name": "weaponspec_smg_heavy_default", "label": "BZI Vatra", "kind": "Heavy SMG", "rows": 11,
 "thrown": false, "ammo": null, "discovered": true}`: `rows` is the inventory entries it takes, `ammo` the grenades or
 sticky bombs that come with a thrown weapon, `discovered` whether the compendium lists it already. `notOffered` names,
-per character, the guns seen in game saves that can't be added yet, and `itemLimit` and `itemReserve` are 4,095 and 300.
+per character, the guns seen in game saves that can't be added yet. `itemMax` is 4,422, the most Items entries the game
+is known to have written for one character: adding guns (and items, below) may fill an inventory up to it, and
+`itemsFree` is what is left under it. `itemLimit` (4,095) is the size most saves stay under: an inventory past it is
+over the usual size, not damaged, and the page says so. `itemReserve` (300) is kept for compatibility; only the bank's
+extra stacks still keep it free.
+
+`consumables` lists each character's consumables (`null`, with the reason in `errors.consumables`, when the save can't
+show them): `characters`, one per character (`key`, `name`), with `problem` (a refusal code, below, while nothing can
+be changed), `items` and `itemsFree` (the inventory's Items entries, and those left under 4,422), and `consumables`,
+always the same four in the same order:
+`{"id": "11b52f05", "key": "adrenaline", "name": "consumable_pocket_bullshark_001", "label": "Adrenaline", "value": 1,
+"max": 3, "state": "raise"}`. `value` is how many the character carries (0 without one), `max` the most a character
+carries, and `state` what Max does: `add` (it has none: a row is added), `raise` (fewer than `max`), `full` (at `max`)
+or `over` (above it, which no game-written save holds: left as it is).
+
+## GET /api/items/catalog
+
+Every item the Wardrobe and gear section can add (engine/itemcatalog.py, generated by dev_scratch/gen_itemcatalog.py from
+the research catalogue of the owner's game-written saves, the "100%" save and the mega save; thanks to slaysohard on
+Discord for the mega save). It holds names, the game's text, hashes and slots only: no GUIDs, account fields or console
+values. The same for every save, so the page reads it once.
+
+```jsonc
+{
+  "tags": {"game": "seen in a game-written save", "edited": "only seen in edited saves: the game may drop it",
+           "edition": "edition or bonus item", "story": "story item: adding it before its mission may clash"},
+  "types": {"tshirtcrewneck": "T-shirt crew neck", …},     // garment types, for names like garment_s01_tshirtcrewneck_fr1_004_027
+  "guns": {"298d4e30": {"kit": "ca5732be", "ks": "57d30765", "keq": 1, "p": [["39c3a142", "8b1087b1"], …], "src": "game"}, …},
+  "items": [{"id": "324ecb8c", "k": "clothing", "l": 4, "c": "L", "s": "106d71ba", "cat": "tops", "tg": ["edited"],
+             "n": "garment_s01_sweatshirtcrewneck_fr1_004_027"}, …],
+  "itemLimit": 4095, "itemMax": 4422
+}
+```
+
+Each item: `id` (8 hex digits), `k` its kind (`clothing`, `piercing`, `nail_polish`, `makeup`, `toenail_polish`, `grillz`,
+`hair`, `tattoo`, `phone_case`, `phone_tint`, `phone_wallpaper`, `phone_ringtone`, `weapon`, `weapon_kit`, `attachment`,
+`camo`, `finish`), `l` the list it goes in (1 main, 3 weapons, 4 wardrobe), `c` who may get it (`L`, `J` or `LJ`: female
+garments to Lucia only, male ones to Jason only, appearance items as the saves show them, gear to either), `s` its slot,
+`cat` the page's category, `tg` its tags (`game` or `edited` first, then `edition` and `story` where they apply), `n` the
+item's name and `t` the game's text where known. Gear has `g`, the guns it fits (and `gs`, its slot on a gun where that
+differs from `s`); a gun's standard kit, the kit that carries the parts, has `b: 1`. `guns` is each weapon's recipe, the
+rows a new gun gets: `kit` and `ks` (its slot) and `keq` (whether it is equipped), `p` the factory parts under the kit
+(fitted), `u: 1` and `ammo` (`[item, amount]`) for a thrown weapon, which goes at the unowned slot with the ammo row it
+comes with, and `src`: `gundata` (the guns the Ammo tab adds), `game` (from game-written rows) or `editor` (from rows
+another editor wrote).
+
+Left out of the catalogue: tools and fists (fishing rod, flashlight, metal detector, binoculars, camera, the sports
+balls), weapons only ever seen stored elsewhere (no recipe: baseball bat, machete, flare gun, gas can, one claw hammer),
+armour vests (they stack in the locker), the entries every save already has (the body, the phone, the saved-outfit
+slots), and seven pieces of gear that only fit those weapons.
+
+## GET /api/items?file=…
+
+What each character of this save has of the catalogue, for the Wardrobe and gear section:
+
+```jsonc
+{
+  "characters": [{"key": "lucia", "name": "Lucia", "problem": null, "items": 247, "parents": 66,
+                  "rows": {"1": 160, "3": 8, "4": 17}, "have": ["324ecb8c", …],
+                  "guns": {"298d4e30": {"base": true, "kitInUse": true, "kits": ["ca5732be"], "parts": ["0c05c5c7", …]}},
+                  "ammoOnly": [], "containers": {"wardrobe": true, "phone": true},
+                  "indexDigits": {"wardrobe": 1, "phone": 2, "container": 1, "root": 1}}, …],
+  "guidDigits": 20, "itemLimit": 4095, "itemMax": 4422, "size": 1303232, "sizeLimit": 2080000 | null, "risk": "experimental"
+}
+```
+
+`have` lists the catalogue's wardrobe, appearance, phone and weapon items the character has anywhere in its inventory;
+`guns` its guns (any weapons-list row), each with whether it has its standard kit (`base`), whether a kit is in use, the
+catalogue's kits it has and the parts under its standard kit. `ammoOnly` names thrown weapons whose ammo it has without
+the weapon (left alone, as on the Ammo tab). `problem` is a refusal code (below) while nothing can be added. `items`,
+`parents`, `rows`, `guidDigits` and `indexDigits` let the page work out the inventory slots and bytes a pick adds.
+
+It also carries `outfits`, the saved outfits each character can be given ([Saved outfits](#saved-outfits-wardrobe-and-gear-experimental)),
+or `null` with the reason in `errors.outfits` when this save can't show them:
+
+```jsonc
+"outfits": {
+  "characters": [{"key": "lucia", "name": "Lucia", "problem": null, "itemsProblem": null, "items": 1069, "itemsFree": 3353,
+                  "free": 10, "inUse": 1,
+                  "outfits": [{"id": "l-563e915a", "name": "Dirt Bike", "number": 1, "label": "c0d82033", "slot": "563e915a",
+                               "src": "both", "state": "add",
+                               "garments": [{"id": "dbde4a3f", "state": "9c783318", "catalog": false, "owned": false, "n": null}, …]}, …]}, …],
+  "types": {"backpacktank": "Backpack tank", …}, "slots": 11, "itemLimit": 4095, "itemMax": 4422, "risk": "experimental"
+},
+"errors": {}
+```
+
+Per outfit: `name` is the game's text for its label (`null` without one: the page calls it Outfit and its `number`),
+`src` where it comes from (`both` third-party saves, or the `mega` save only), and `state` what an edit would do: `add`
+(its slot is empty), `has` (the slot holds this very outfit) or `slot_in_use` (the slot holds another outfit, such as
+the player's own: left alone); `null` while `problem` names a layout the edit refuses (`outfits_layout`). Per garment:
+`catalog` (clothing the Wardrobe can add to this character), `owned` (in its inventory; `null` while `itemsProblem` says
+the inventory can't be read, and then no garment can be added) and `n` (a name a hash search found, for garments the
+catalogue doesn't name; `types` gives the words for their types). `free` and `inUse` count the character's 11 outfit
+slots.
+
+## GET /api/garage?file=…
+
+What the Garage section shows and offers for this save: `garage.read()` (see [Garage](#garage-vehicles-and-properties)
+below) with the save's `sizeLimit` (the Autosave's 2,080,000 bytes, `null` for a manual save). Read once per save. It
+is about 120 KB, most of it the model catalogue and the 39 properties, which are the same for every save apart from
+`owned`. Each of the save's `vehicles` also has `key` (its record id, `null` without a record), `plate` (the plate the
+save holds for a car parked in a garage spot, its 8 positions with the blanks at the end left off, such as `EN4  76T`
+or `AB   C`; else `null`), `plateEdit` (whether `plates` below can change it) and `plateWhy` (why not: `no_record`,
+`not_parked`, `shared`, `layout`, `street_record` or `no_plate`). `plates` says how a plate is laid out: `length` 8,
+`half` 3, `gap` 2 (the positions under the state emblem), `chars` (A-Z and 0-9) and `donor` (`SAV  GAR`).
 
 ## GET /api/stats?file=…
 
 Every stat in the save as compact columns per typed group (`base`, `qual`, `owner`, `value`), the readable names
-that are known, the rows that change between the downloaded saves (`varies`) and the protected rows.
+that are known, the rows that change between the downloaded saves (`varies`) and the protected rows: the money stats
+the Money tab keeps in step (`protected`, their base indexes, found by name as the money edits find them).
 
 ## GET /api/completion?file=…
 
@@ -92,6 +238,57 @@ Everything the Completion tab shows, one key per part: `stunts`, `compendium`, `
 `weight`, `grade`, `module`, `done`, plus `overall`), `tasks`, `gangs`, `robberies`, `fencing`, `activities2`, `hoops`,
 `vehicles`, `collectibles` and `cheats`. A part a save can't show yet (an early save lacks some records) is `null`, and
 `errors` says why, so the other parts still work.
+
+Each checklist line also says whether the item data behind it agrees with it, so a line set on its own (by a
+third-party editor, the stats editor or a counter-only edit) doesn't pass for a played one: `itemsAgree` is `true`
+when the records, map flags, per-item rows or lists the line's module reads support its counter or percentage,
+`false` when they contradict it, and `null` when no reader can tell (card sets, WAiNK, flamingos and playlists, or a
+part the save can't show). `itemsSource` names the part that was read (`tasks`, `robberies`, `activities2`, …) and
+`itemsDetail` holds the numbers compared, for example `{"counter": 397, "completed": 34}` for stunts or
+`{"counter": 22, "typesMin": 2, "typesMax": 2, "locationsConsistent": true}` for bank jobs. `checklist.items` sums
+them up: `{"agree": 15, "disagree": ["gangs", "bankjobs", …], "unknown": ["cardsets", …]}`. The checks hold in every
+game-written save; the optional tasks counter may lag behind its records (the game recounts it when a task completes)
+but not lead them. `/api/preview` leaves them out.
+
+In `activities2`, the shooting-range and race-challenge lines read the game's medal scale, `highestmedal` 0 none,
+1 passed, 2 bronze, 3 silver, 4 gold: each item has `medal` (the stored value), `medalName` and `gold`, and the line
+has `medals` (items per medal name, e.g. `{"gold": 42}`) and `belowGold` (items `full` would still raise to gold).
+Versions 1.36 and earlier wrote 3 as gold; those items now read as silver, `consistent` is `false` while the counter
+still counts them, and `full` raises them to 4 and the counters to their recount, without counting them twice. Each
+line's `confidence` is `verified`, `inferred` or `counter_only`; shooting ranges are `verified` (the values a genuinely
+completed save holds; scores aren't written) and race challenges stay `inferred`. Each shooting-range item also has `id`
+(`<range>/<tier>`, such as `rodgersalienrange/master`) and `rangeLabel` (its range's name in the game text). The
+Completion choice `{"activities2": {"lines": ["shootingranges"], "level": "full", "courses": [ids]}}` writes only those
+courses (GitHub issue #37): each gets gold, its unlock and one completion, every other course keeps its values, and the
+medal and unlock counters are recounted from all 42 courses and never lowered. `courses` with another level, without
+the shooting ranges among the lines, or naming a course that isn't one of the 42 is `bad_request`.
+
+In `robberies`, each of the `lines` is checked against the counters it is the sum of: `typesMin` and `typesMax` (the
+same number, except for STICK UPS, which counts convenience and liquor stores, one of the story's two montage shops and
+maybe types the game-written saves never show, so it is a range), `typesConsistent` (the line within them),
+`locationsConsistent` (those counters equal the locations flagged on the map) and `itemsAgree` (both; `null` where
+neither can be told). A line set on its own, as third-party edits do, reads `false`. `itemsAgree` at the top is all
+the lines together. `vaultBanks` lists the five banks whose vault the game itself marked in a save (Fleeca - Tequesta,
+a small bank, among them) and `likelyVaults` the 13 the default marks. `locations` now also holds two gun shops, two
+delis and a kiosk (`writable` false: read only); the convenience stores' row of `types` counts fully hit kiosks
+(`kiosks`, `kiosksFullyHit`), as the game does, though a kiosk isn't one of the line's 72 stores.
+
+In `collectibles`, the `kenton` category reads the line's counter, `numcollected.collectiblesetscompleted` (`counter`,
+`counterRow`, and `counterMatches`: whether the KENTON percentage is what that counter gives), the 30 `treasures`
+(`found`, and `returned`: those the game marked returned to Kenton) and the N.S. del Ocio doubloons, and `soldDollars`
+(what Kenton paid). It stays read only: asking for it is refused with `not_offered`. The checklist's KENTON line now
+has this counter too. The `cards` category adds `turnedIn` and `turnedInSum` (cards the player turned in, the table's
+fifth column, `turnedInCounts`), `setsTurnedIn` and `soldDollars`; `tables.turnedIn` counts turned-in entries in the
+whole table. Turned-in entries are never changed, and the column is never written.
+
+`compendium.counters.animals` and `.weapons` have `listedCounting` (listed entries known to count), `listed` and
+`consistent` (the counter is between the two: a complete save counts a few entries no table names). The two animal
+counters aren't always equal: a complete save has 255 and 232, and 232 (`animals.tabs`) is the total of the
+compendium's tabs, so adding animals stops the second counter there. In `vehicles`, `pageSumConsistent` is gone: the
+page counters' sum is studied.vehicles plus the tools only in older saves, so `pageSum` reports `pages`, `vehicles`,
+`tools` and `excess`, and `pagesConsistent` says whether every page counter equals its listed vehicles. In `gangs`, a
+location cleared in all three places with no successful hit counted is in step (`inSync`). In `fencing`, Tyrone is
+among the jewelry `buyers`.
 
 `cheats` is GTA VI's 61 story-mode cheats (engine/cheatdata.py, the mapping from EizoVoid's GTA-VI-61-CheatCodes-Unlocker).
 `cheats.cheats` lists them in that order, each `{"name": "Drunk", "id": "1dbf68a3", "tracker": "731194da", "buttons":
@@ -123,32 +320,39 @@ and `errors` says why:
 - `player`: `characters`, one per character (`key` `lucia` or `jason`, `name`), with `meter` (attribute slot 24),
   `skills` (the values of slots 9, 10, 13, 14, 15, 19, 20 and 35), `profile` (the criminal profile score),
   `attributesProblem` (a refusal code when the attributes can't be edited) and `vest`
-  (`{"state": "can_add" | "worn" | "no_vest" | "unknown", "armour", "max", "owned"}`); `relationship` (`value`,
-  `lowerCap` and `cap` from the script, `scoreMin` (0), `scoreMax` (100), estimated `levelStarts`,
-  `level`, `locked`, `disabled` and `problem`, a refusal code
-  while it can't be changed); and the limits: `meterFull` (100), `skillMin` and `skillMax` (1 and 99),
-  `skillChoices` (60 and 99), `profileMin` and `profileMax` (-100 and 0.25), `profileNewGame` (-25), `vestArmour` (150).
+  (`{"state": "worn" | "stored" | "can_add" | "no_vest" | "unknown", "armour", "max", "owned"}`: `worn` when the vest's
+  wardrobe row is equipped and the vest is in the outfit the character has on, the two marks the game sets for a worn
+  vest; `stored` when the vest is off and the game keeps its armour, which it shows only while the vest is worn;
+  `can_add` and `no_vest` for a character with no armour, with or without the vest; `unknown` for anything else);
+  `relationship` (`value`, `lowerCap` and `cap`, the range the story allows now, `level`, `locked`, `disabled` and
+  `problem`, a refusal code while it can't be changed); and the limits: `meterFull` (100), `skillMin` and `skillMax`
+  (1 and 99), `skillChoices` (60 and 99), `profileMin` and `profileMax` (-100 and 0.25), `profileNewGame` (-25),
+  `vestArmour` (150).
 - `levels`: `characters`, one per character (`key`, `name` and `levels`: `muscle` (strength), `cardio` and `focus`, each
   `{"value", "stat", "max"}`, counted from 0 as the save keeps them: `value` is the level the game reads, `stat` the
-  copy in the stats, `max` 4 for strength and 3 for the others); `max` and `problem` (a refusal code).
+  copy in the stats, `max` 4 for strength and 3 for the others; strength also has `progress`, its progress in quarter
+  levels, and `progressConsistent`, whether that falls inside the level); `max` and `problem` (a refusal code).
 - `growth`: `characters`, one per character (`key`, `name` and `capacities`: `healthmax`, `staminamax`,
   `meleestaminamax` and `specialabilitymax`, each `{"value", "label", "max", "consistent"}`); `max` (100) and
   `problem` (a refusal code). `consistent` says whether the save's four copies of that capacity agree.
-- `fog`: the map's fog of war. `regions` uncovered in the save (`named` and `cells`), `known` (the 722 regions Save
-  Garage knows: `knownNamed` 52, `knownCells` 670), `mapTotal` (889), `missing` (known regions the save still lacks),
+- `fog`: the map's fog of war. `regions` uncovered in the save (`named` and `cells`), `known` (the regions Save Garage
+  knows, now all 889: `knownNamed` 52, `knownCells` 837), `mapTotal` (889), `missing` (known regions the save still lacks),
   `unknown` (regions in the save that Save Garage doesn't know, kept as they are) and `problem` (a refusal code).
 
 ## GET /api/savedata?file=…[&section=…&path=…&offset=…]
 
 Without `section`: every section of the save (`hash`, `name` where known, `bytes`, `readOnly` reason, `risky`).
-With `section` and a JSON `path`: up to 200 members of that object or list, each with its `key`, `label`, `kind` and
-`raw` value, or `count` for an object or list. `means` names what a value stands for when it is the ID of something
+With `section` and a JSON `path`: up to 200 members of that object or list from `offset` on (0 when left out; a
+negative `offset` is refused with HTTP 400 `bad_request`), each with its `key`, `label`, `kind` and `raw` value, or
+`count` for an object or list. `means` names what a value stands for when it is the ID of something
 known (`{"kind": "Item", "text": "…"}`), and `readOnly` or `min` and `max` mark single fields with their own rule,
 the same limits the World tab keeps to: maximum health is read-only; health is 1 to 250; the criminal profile is -100
 to 0.25; the relationship uses 0–100 and updates its estimated level. It is read-only while the story has it locked or switched
 off, and those caps and flags are read-only themselves; the skill slots of a character's attributes go up to 99 and
-slot 24 to 100; an armour part's fArmour goes up to its fMaxArmour, and fMaxArmour up to 150. FogOfWar is read-only
-(the World tab reveals the map), and so is ScriptCharacterPhysique (the World tab sets the levels in it).
+slot 24 to 100, and its capacity bars (slots 0 to 3 and their copies 30 to 33, which the World tab sets with their stats
+rows) and running meters (slots 17 and 23) are read-only; an armour part's fArmour goes up to its fMaxArmour, and
+fMaxArmour up to 150. FogOfWar is read-only (the World tab reveals the map), and so is ScriptCharacterPhysique (the
+World tab sets the levels in it).
 
 ## POST endpoints
 
@@ -158,20 +362,20 @@ slot 24 to 100; an armour part's fArmour goes up to its fMaxArmour, and fMaxArmo
 | `/api/discover` | none | Searches the network for PS5 consoles |
 | `/api/console` | `{"host": "192.168.1.20"}` | Selects a console |
 | `/api/pair` | none | Starts pairing (once per console) |
-| `/api/download` | optional `{"reuse": true}` | Downloads, backs up and decrypts the GTA VI saves |
+| `/api/download` | optional `{"reuse": true}` | Downloads, backs up and decrypts the GTA VI saves (`reuse`: see [Download reuse](#download-reuse)) |
 | `/api/choose-account` | `{"owner": "<account id>"}` | Answers the download's question when several PS5 accounts have a GTA VI save: while the job's stage is `choose_account`, `job.accounts` lists `{id, name, saves}` and only those ids are accepted |
 | `/api/stunt-edits` | `{"file": "…", "groups": ["jumps", "base", "bridges"]}` | The stat edits that mark those stunt types found and completed, for the page to add to `stats` |
-| `/api/preview` | `{"file": "…", "stats": [...], "completion": {...}, "guns": {...}}` | Works out the 100% checklist as it would be after these edits, without writing anything: `{"ok": true, "overall": {...}, "lines": [{key, value, of, percent, done}]}`, or `{"ok": false, "failed": [part names]}` naming the parts that fail on this save (`guns` among them) |
-| `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values |
+| `/api/preview` | `{"file": "…", "stats": [...], "completion": {...}, "guns": {...}, "items": {...}, "garage": {...}}` | Works out the 100% checklist as it would be after these edits, without writing anything: `{"ok": true, "overall": {...}, "lines": [{key, value, of, percent, done}]}`, or `{"ok": false, "failed": [part names]}` naming the parts that fail on this save (`guns`, `items` and `garage` among them). Garage cars a compendium doesn't list yet are added to it, which can move the figure |
+| `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "items": {...}, "consumables": {...}, "outfits": {...}, "garage": {...}, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `items` the Wardrobe and gear section's items (below), `consumables` the Ammo tab's consumables to fill (below), `outfits` the Wardrobe and gear section's saved outfits (below), `garage` the Garage section's cars and properties (below), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values. An Autosave edit that would make the save bigger than its `sizeLimit` is refused with `save_autosave_too_big`, whatever it changes |
 | `/api/patch-many` | `{"items": [{"slot": "…", "money": [...], …}, …]}` | Saves several saves' edits in one job, one save after the other (at most 32, each save once). Each item is what `/api/patch` takes. While it runs, `job.slotFile`, `job.slotIndex` and `job.slotCount` say which save it is on. A save whose edits change nothing is passed over; any other refusal stops the job there (its `detail` ends with `(save n of N: file)`), and the saves before it stay saved |
-| `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet, at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, and guns only the ones that save offers. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, and a part it refuses is left out, named in `skipped` with the reason |
-| `/api/restore` | none | Puts the original saves back, ready to send |
-| `/api/local-open?name=…` | Raw decrypted JSAV, up to 32 MiB | Open a manual slot or autosave offline |
-| `/api/local-reopen` | `{"id":"…"}` | Reopen a saved local edit |
-| `/api/local-close` | `{"selectionId":"…"}` | Close the offline editor |
-| `/api/open-history` | `{"session":"…"}` | Open an original download or recovery ID from local history |
-| `/api/open-backup-slot` | `{"backup":"…","name":"…"}` | Open a decrypted slot from an indexed backup |
-| `/api/recover-slot?file=…&source=…&selectionId=…` | Raw decrypted JSAV | Start a `recover` job for the selected destination |
+| `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet, at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, guns only the ones that save offers, and items only the entries that save can still take (one it refuses is named in `skipped` with its code and a `count`). A `consumables` edit keeps, per character, the consumables that save's character has fewer of than the most (`"all"` becomes those ids); a character whose inventory that save can't change is named in `skipped` with the reason. An `outfits` edit keeps, per character, the outfits whose slot is empty in that save (`"all"` becomes those ids); one it has already is dropped, one whose slot holds another outfit there is named in `skipped` (`slot_in_use`, with a `count`), and a save whose saved outfits are laid out otherwise is named with `outfits_layout`. A `garage` edit is copied without any `spot`, since a spot belongs to one save's garages: each car goes to the first free spot of that save's garages, and the properties, edition cars and models that save has already are left out (garage.py would skip them); `experimental` goes along only when a property needs it. Its `plates` aren't copied (they name one save's own cars); a car added with a `plate` keeps it. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, the Autosave's within its `sizeLimit` (`autosave_too_big` otherwise), and a part it refuses is left out, named in `skipped` with the reason |
+| `/api/restore` | none, or `{"slot": "…", "selectionId": "…"}` | Puts the original saves back, ready to send. With `slot`, only that save's original goes back and only its edits are forgotten (its `applied` and `changes`); the other saves keep theirs, and `job.slotFile` names it. A `slot` that isn't in the open download is refused with `bad_slot`, and a `selectionId` that isn't the open one's with `selection_changed` |
+| `/api/local-open?name=…` | The decrypted file (`application/octet-stream`, up to 32 MiB) | Opens a decrypted save file (`SARC0001`, `memory.dat`) on its own; see [Saves on this computer](#saves-on-this-computer) |
+| `/api/local-reopen` | `{"id": "…"}` | Opens a file saved on its own again |
+| `/api/local-close` | `{"selectionId": "…"}` | Closes the file open on its own, and brings back what was open before |
+| `/api/open-history` | `{"session": "…"}` | Opens an earlier download of the PS5 chosen, or a recovery copy of one |
+| `/api/open-backup-slot` | `{"backup": "…", "name": "…"}` | Opens a save of a download on its own, before a PS5 is chosen |
+| `/api/recover-slot?file=…&source=…&selectionId=…` | The decrypted file | Starts a `recover` job: the file into that save of the open download |
 | `/api/upload` | none | Starts sending the save back to the PS5 |
 | `/api/cancel` | none | Stops the current task |
 | `/api/quit` | none | Closes Save Garage (refused while a transfer is running) |
@@ -181,17 +385,42 @@ slot 24 to 100; an armour part's fArmour goes up to its fMaxArmour, and fMaxArmo
 | `/api/signin` | none | Starts signing in to GarlicSaves, in the background, or goes on with the sign-in under way. Answers `state.garlic` |
 | `/api/signin/cancel` | none | Stops the sign-in under way; a key GarlicSaves gives after that isn't kept. Answers `state.garlic` |
 | `/api/signout` | none | Forgets the GarlicSaves sign-in on this computer: its entry in `config.json` and its key. Refused with `busy` while a task runs. Answers `state.garlic` |
+| `/api/xbox/…` | raw bytes or JSON | Xbox-format saves, experimental and not tested on an Xbox yet: see [Xbox saves](#xbox-saves-experimental-not-tested-on-an-xbox-yet) |
 
 Each edit names the value it replaces (`value`) and the new one (`newValue`); an edit whose `value` no longer matches
-the save is refused. A money edit is `{"inv": 0, "idx": 384, "value": 85000, "newValue": 223844}`, and a value above the
+the save is refused. A money edit is `{"inv": 0, "idx": 384, "value": 85000, "newValue": 500000}`, and a value above the
 item's `max` is written as `max`. A bank edit with `"stacks": true` goes up to `maxStacks` instead, putting what is past
 the bank's own boxes in extra $85,000 stacks (experimental: the game may not let you spend them); `stacks` must be `true`
 or `false` (HTTP 400 otherwise). A lower bank balance is always written and empties the stacks it no longer needs, so an
 edit without `stacks` brings a bank that is in stacks back within its own boxes. `"repair": true` on a bank change (`true`
 or `false`, bank only) also takes those Family Savings boxes and their money rows out of the bank once they are empty,
-so BuckMe's limit is the game's own again; with the same amount it changes nothing else. Errors come back as HTTP 409
-`{"error": "<code>", "detail": "…"}`. `/api/pair`, `/api/download`, `/api/patch` and `/api/upload` go through
-GarlicSaves and are refused with `not_signed_in` until Save Garage is signed in.
+so BuckMe's limit is the game's own again; with the same amount it changes nothing else. A money edit keeps the
+save's money stats in step: a bank edit the character's `moneyownednowbank` (checking) and `moneyownednow` (cash plus
+checking), a Family Savings edit `moneyownednowsavings`, and a cash edit the character's own `moneyownednowpocket`
+(never the other character's, even when both hold the same amount), moving their `moneyownednow` by as much. The stats
+are found by these names in the save's stats; a save that doesn't name them has them at 262, 274, 275 and 265. An
+`idx` is always the row as the save was downloaded: the ammo edits and the cash edits go in before the bank and Family
+Savings edits, since the BuckMe limit fix takes rows out of the inventory and the rows after them move. Errors
+come back as HTTP 409 `{"error": "<code>", "detail": "…"}`. `/api/pair`, `/api/download`, `/api/patch`,
+`/api/patch-many` and `/api/upload` go through GarlicSaves and are refused with `not_signed_in` until Save Garage is
+signed in.
+
+### Download reuse
+
+A download fetches fresh images unless the client explicitly sends a boolean `reuse: true`.
+With this option, the source download date is returned in `reuseSummary.sourceDate`.
+Before sending, the editor tries to remove every prior download marker for the console. Reused sessions are never automatically restored.
+The versioned per-slot and signed-image caches live under the console data folder, with hashed account paths,
+private directories (0700 on POSIX), and a 512 MiB file budget per cache. Old caches may be removed while
+the application is closed. Original backups live separately.
+
+`state.reuseSummary` says how the last download was made. `localGroup` is true when the whole download is an earlier
+one used again (only with `reuse: true`), and `sourceDate` is then that download's date (its folder name,
+`YYYYMMDD-HHMMSS` in this computer's time; `null` otherwise). `decrypted` counts the story saves, of the `total` in the
+download (the readable ones and those left out in `skipped`), whose decrypted copy came from the per-slot cache instead
+of a GarlicSaves decrypt. `reuseSummary` is `null` until a download, and after a restored session. A reuse goes by the
+dates and sizes in the PS5's transfer data, which a save sent to the PS5 from another computer, another data folder or
+an older Save Garage leaves as they were: it then picks the older copy, as the page says beside its switch.
 
 During send-back, `waiting_receipts` allows cancellation while the last file receipts arrive (120 seconds of inactivity).
 A close before any file arrives keeps the job waiting with the `upload_no_files_yet` hint.
@@ -230,7 +459,10 @@ ends the download. A second failure, a `key_disabled` and any failure after the 
 saves at the end of a download, and encrypting edits (`/api/patch`), use the same key: a decrypt or encrypt job
 GarlicSaves turns down ends with `garlic_rate_limited` (429) or `garlic_key_disabled` (401, or 403 from its API),
 without an automatic retry, and a `detail` such as `GarlicSaves is limiting requests (HTTP 429, retry after 60 s)`. A 401
-or 403 also sets `state.garlic.refused`, so the page says the sign-in was refused and offers to sign in again. The other
+or 403 also sets `state.garlic.refused`, so the page says the sign-in was refused and offers to sign in again. One that
+GarlicSaves (or Cloudflare in front of it) answers with an HTTP 5xx, down or overloaded, ends with `garlic_unavailable`
+and a `detail` such as `GarlicSaves is unavailable (HTTP 503)`: a job is sent up to 4 times, and a running job's status
+asked for up to 4 times in a row, 3, 6 and 9 s apart, before it ends; so does a re-sign for another account. The other
 codes are `not_paired`, `not_signed_in`, `garlic_unreachable`, `console_rejected`, `download_failed`, `no_gta_save` and
 `no_story_slot`.
 
@@ -246,6 +478,23 @@ The adapter's addresses come from psutil; on Windows, when psutil can't be loade
 `Get-NetIPAddress`, pull request #18). Sending back ends with `adapter_query_failed` when that fails too, and with
 `tool_failed` when psutil is missing on another system.
 
+While sending back, `job.progress` counts the files the PS5 confirms, each checked against the upload's manifest
+(pull request #32): a confirmation that isn't one of its files, or with another size, ends the send with
+`upload_incomplete`, whose `detail` names the file (its name only, never the folders, which hold the PS5 user's ID) and
+the bytes that arrived against those sent. When the PS5 closes its side before every file is confirmed, the job waits
+for the rest at the stage `waiting_receipts` (part of "Sending your save" in the page's list of steps), which
+`/api/cancel` ends (with `upload_incomplete`). The 120 s wait restarts with each file or data chunk; when it runs out with files missing, the send
+ends with `upload_incomplete`, naming them. A new connection from the PS5 starts the count again, unless every file and
+the PS5's finish notification are in already; then nothing more is waited for. A close before any file arrived keeps
+the job waiting at `waiting_console` with `job.hint` `upload_no_files_yet` (unless a network hint above is showing); the
+next connection from the PS5, or a file arriving after all, clears it. When the PS5 made a request before that close
+that the transfer code had no answer for, and no file had started since (pull request #40, GitHub issue #43), the hint
+is `upload_no_files_unsupported` instead, which the page shows as the same message with a note under it. Such a
+request is a control or data request the transfer code doesn't support, or a user registry key it has no value for
+(`0xB5`, answered with zeros). `job.log` has the transfer code's `[compat]` line for each: the command, `sub` (the
+PS5's running number for its requests) and the size, for `0xB5` the key and type too, never a payload or the PS5
+user's ID.
+
 `/api/upload` takes `{"to": "<user ID>"}` (one of `state.users`) to send the session's saves to another account on the same
 PS5. Every file of the save is re-signed for that account's PSN account ID (from the PS5's transfer data) with
 GarlicSaves' `resign` job, one job a file (stage `resigning`, with `progress`), and one copy is decrypted again to
@@ -253,10 +502,12 @@ check it carries the new account (stage `resign_check`). The copy becomes a new 
 user's save folder, keeping the PS5's own file headers with only the entry ID and the user in the path changed,
 and is sent like any other save. A copy made earlier in the session from the same files is used again. With `to`
 the upload doesn't need edits. It ends with `resign_failed` when GarlicSaves can't sign the saves or the copy
-doesn't check out; nothing is sent then.
+doesn't check out (`garlic_unavailable` when GarlicSaves answered with an HTTP 5xx); nothing is sent then.
 
 The details (`job.log`, `job.error.detail`) show the data folder as `<data>`, the home folder as `~` and a PS5's ID in a
-path as `<console>`, since they get pasted into bug reports.
+path as `<console>`, since they get pasted into bug reports. A job that ends with `internal` (an error Save Garage didn't
+expect) has the error's whole traceback as the last entry of its `log`, one entry of several lines: every frame, and
+the error's text up to 2,000 characters.
 
 The job's `log` has a line for each derivation, saying why it gave no keys when it didn't: `Key service: answered in
 4.2 s (1 request)`, `answered too late, after 31.0 s (2 requests)`, `rate limited by GarlicSaves (retry after 60 s)` (or
@@ -292,16 +543,22 @@ Every key may be left out, and every edit is checked against the save before any
   (1 to 99). Both only ever raise, and slots 17 and 23 are never written. `player.py` never touches the core slots
   0-3 and 30-33; `growth` below writes four pairs there. The attributes must have their 37 values (`attributes_layout`).
 - `profile` sets the criminal profile, -100 to 0.25, written as the game writes it (float32 with six decimals).
-- `vest` puts on the vest a character owns when that character wears no armour: armour part 1 becomes 150 of 150
-  and the outfit's cached-armour flag true. Refused when the character has no vest in the wardrobe (`no_vest`); a
-  character who already wears armour is left as is.
+- `vest` gives the vest a character owns its armour when that character has none: armour part 1 becomes 150 of 150
+  and the outfit's cached-armour flag true. The vest isn't put on (its wardrobe row and the outfit stay as they are),
+  and the game shows armour only while the vest is worn, so the player puts it on at a wardrobe in the game. Refused
+  when the character has no vest in the wardrobe (`no_vest`) or the vest's state is `unknown` (`layout_changed`); a
+  vest with armour already, worn or stored, is left as is. Tested on a PS5 after title update 930.087.001: with the vest
+  put on at a wardrobe, the armour shows.
 - `relationship` is refused while the story has it locked (`relationship_locked`) or switched off
   (`relationship_disabled`), and outside 0–100 (`out_of_range`). The editor writes the score and level together using the estimated thresholds in `player.relationship.levelStarts`. The script bounds are preserved.
 - `levels` sets strength (`muscle`, 0 to 4), `cardio` and `focus` (0 to 3), counted from 0 as the save keeps them (the
   game shows them from 1). Both copies are written: the character's record in ScriptCharacterPhysique, which the game
   reads when the save loads, and `currentlevel` in the stats, with `numlevelups` for cardio and focus so that ups minus
-  downs still gives the level. A level that changes has its progress points set to 0. Refused when a record or stat
-  isn't where Save Garage expects (`levels_layout`).
+  downs still gives the level. A level that changes has its progress points set to 0. Strength's progress in quarter
+  levels (`$0x98a91935` in the same record; the level is that value divided by 4, rounded down, in every game-written
+  save) is set to 4 times the level, the start of it, unless it is already inside the level; a save an older version
+  left at strength 4 with 0 is put right when strength is set again. Refused when a record or stat isn't where Save
+  Garage expects (`levels_layout`).
 - `growth` sets a health, stamina, melee-stamina or focus capacity (0 to 100), the length of the bar rather than the
   level. All four copies are set alike: attribute slots 0-3 and their repeats at 30-33, plus the `points` and `rank`
   rows in the stats. A game save can hold different values in those copies; in that case all four are set to the
@@ -332,8 +589,167 @@ same edit applied again changes nothing. No money is spent, and the purchase cou
 Refused, with nothing written: `guns_layout` (the inventory isn't shaped as the game writes it: InventoryId, list
 columns, one character root with one weapon container, a sorted OwnedWeaponsHistory), `inventory_damaged` (a Guid used
 twice, Items not listing every row exactly once, a parent index that dangles or a ParentGuids entry without a child),
-`item_limit` (Items would pass 4,095 less the 300 kept free), `not_offered` (a gun that can't be added to that
-character), `bad_request`, `verify_failed` (the result isn't the old inventory plus exactly the new rows).
+`item_limit` (Items would pass 4,422, the most the game is known to have written for one character), `not_offered` (a
+gun that can't be added to that character), `bad_request`, `verify_failed` (the result isn't the old inventory plus
+exactly the new rows). An inventory with more than 4,095 Items entries is not `inventory_damaged`: the game itself wrote
+4,422 for one character.
+
+### Items to add (Wardrobe and gear)
+
+```jsonc
+"items": {"add": [
+  {"owner": "lucia", "item": "324ecb8c"},                       // a garment, an appearance item, a phone mod or a weapon
+  {"owner": "jason", "item": "298d4e30"},                       // a weapon: its kit and factory parts come with it
+  {"owner": "jason", "item": "0c05c5c7", "gun": "298d4e30"},    // a part, camo or metal finish: on that gun
+  {"owner": "lucia", "item": "2f1c94e7", "gun": "298d4e30"}     // an edition kit ("gun" may be left out when it fits one gun)
+]}
+```
+
+Ids are the catalogue's (8 hex digits, `0x` allowed). Every entry is added the way research_scratch's inventory notes
+describe the game writing it, in the inventory section only (and the compendium for weapons):
+
+- clothing, accessories and the game's own piercings: a wardrobe-list row under the wardrobe container (quantity 1, not
+  equipped, wear status 0); makeup, nail polish, toenails, grillz, the other piercings, hair and tattoos: a main-list row
+  under the wardrobe; phone cases, tints, wallpapers and ringtones: a main-list row under the phone mod container;
+- a weapon: as the Ammo tab adds a gun, row for row: the weapons-list row under the weapon container, its standard kit
+  (equipped) and the kit's factory parts (fitted) from `guns[weapon]` in the catalogue, the weapon in
+  OwnedWeaponsHistory (not a thrown one) and, when the compendium knows it and doesn't list it yet, in the compendium
+  with its counters (the 100% figure is worked out again); a thrown weapon comes with its ammo row (grenades 5, sticky
+  bombs 4, molotovs 5, flash grenades 5);
+- an edition kit: a main-list row under the gun, not equipped (the kit in use stays as it is), and in the compendium
+  when it knows the kit; a gun's standard kit the gun lacks: the kit with its factory parts, equipped only when the gun
+  has no kit in use;
+- a part, camo or metal finish: a main-list row under the gun's standard kit, not equipped (the part fitted stays).
+
+Each new row is registered in Items as `(row << 4) | list`, and a new parent (a new gun or kit) goes into ParentGuids
+with its first child. New GUIDs keep the console's high 32 bits (those of the save's `sp_player` row) and count up from
+the highest GUID of that console in any inventory, skipping any value in use, so a new gun's rows have consecutive GUIDs
+as a bought gun's do. Anything a character already has is skipped (a garment or appearance item anywhere in its
+inventory, a weapon in any weapons-list row, a kit on that gun, a part under that gun's standard kit), so applying the
+same edit again changes nothing. A part, camo, finish or kit needs its gun, owned or added in the same edit; a part,
+camo or finish also the gun's standard kit, owned or added in the same edit. The section's text is changed in place
+(values appended to each column), never re-serialised; the result must be the old inventory plus exactly the new rows,
+or nothing is written. The log has one line per character, `{"what": "items", "label": "Items added (Lucia)", "to": 29,
+"added": {kind: count}, "skipped": {"has": 3}, "rows": 59, "items": [247, 306], "history": 2, "bytes": 7104}` (`bytes`,
+on the first line, is what the whole save grew by), then the compendium's and the checklist's lines. Tested on a PS5
+after title update 930.087.001 for clothing: the clothing "Add everything" adds shows in the wardrobe once the save
+loads, with 4,273 Items entries for Lucia. The other items, and whether everything stays after the game saves and
+loads again, aren't tested yet.
+
+Refused, with nothing written: `inventory_damaged` (as for the guns), `items_layout` (the inventory isn't shaped as the
+guns need it, or the wardrobe list's columns, or a container an item goes under, aren't as the game writes them), `item_limit` (an inventory would pass
+4,422 Items entries), `not_offered` (not in the catalogue, not for that character, or not for that gun), `gun_not_owned`
+(a part, camo, finish or kit for a gun the character has not got and isn't added in the same edit), `no_base_kit` (a
+part, camo or finish for a gun without its standard kit), `guid_overflow` (no GUID left in the console's range),
+`bad_request`, `verify_failed`. In the job's error they carry the `save_` prefix.
+
+### Consumables to fill (Ammo tab)
+
+```jsonc
+"consumables": {
+  "lucia": ["11b52f05", "2d06662e"],        // consumable ids from consumables.characters[].consumables, or "all"
+  "jason": "all"
+}
+```
+
+The four consumables are Adrenaline (`11b52f05`, `consumable_pocket_bullshark_001`), Zombix (`2d06662e`,
+`consumable_pocket_pills_001`), Cigarettes (`3c9c3511`, `consumable_pocket_cigarettes_001`) and the Macizo Cigar
+(`2c9435b6`, `consumable_pocket_cigars_001`). A character carries each as one row of its inventory's main list at
+`slotid_pocket`, under its own `character` row, holding how many it has; buying more raises that row's quantity, and
+one that is used up has no row. Each chosen consumable is set to the most a character carries: 3, 5, 40 and 3. The
+save keeps no limit for them (no column, stat or upgrade does), so these are the highest amounts the game has written
+on its own rows, never exceeded, in the owner's game-written saves and in two finished saves from other consoles. They
+are the same for both characters from the first story save on. A character with fewer gets its row's quantity raised
+in place; one with none gets a row as the game writes one: under its `character` row at `slotid_pocket`, holding the
+most, not equipped, registered in Items as `(row << 4) | 1`, with a GUID of the console's (as for items). One at the
+most, or above it, is left as it is, so the same edit applied again changes nothing. Nothing else changes: no money,
+no stat and no other row. Other pocket items (the vape, the Manifesticks, the kits and packs) aren't offered, because
+the game hasn't been seen saving the most of them; food and drinks are kept at the safehouse, not carried. The log has
+one line per consumable changed: `{"what": "consumables", "label": "Adrenaline (Lucia)", "from": 1, "to": 3,
+"character": "lucia", "item": "11b52f05", "added": false, "items": [281, 284]}` (`added`: a row was added; `items`:
+the character's Items entries before and after). Tested on a PS5 after title update 930.087.001 for Lucia's
+Adrenaline and Zombix; Jason's consumables, and Lucia's Cigarettes and Macizo Cigars, aren't tested yet.
+
+Refused, with nothing written: `inventory_damaged` (as for the guns), `consumables_layout` (the inventory isn't shaped
+as the guns need it, or a consumable's pocket row isn't one main-list row under the character's row holding at least
+1), `item_limit` (an inventory would pass 4,422 Items entries), `not_offered` (not one of the four), `guid_overflow`,
+`bad_request`, `verify_failed`. In the job's error they carry the `save_` prefix.
+
+### Saved outfits (Wardrobe and gear, experimental)
+
+```jsonc
+"outfits": {
+  "lucia": ["l-563e915a", "l-ca6379ea"],    // outfit ids from outfits.characters[].outfits, or "all"
+  "jason": "all"
+}
+```
+
+Copies saved outfits found in two finished third-party saves into Lucia's and Jason's empty outfit slots. Thanks to
+slaysohard on Discord for the mega save they come from.
+
+Where they are: section PlayerAppearance `9653b39d`, `CodeSaveBlock` / `$0x9653b39d` / `PlayerSavedOutfits`
+`$0x32fe6867`, one entry per character (Jason, then Lucia). Each entry's `SavedOutfits` `$0x05d6ce7c` holds 31 records,
+one per slot, with the same 31 slot keys in the same order in every save:
+
+```jsonc
+{"$key": "0x563e915a",                                          // the slot
+ "$0xfb5bb20d": [{"$0x65121749": {"$data": "0x62c270c5"},       // IncludedKits: KitName, the garment's item hash
+                  "$0x3eaddcd7": {"$data": "0x44e21c90"}}, …],  //   and StateName, how it is worn (BASE)
+ "$0x890aca98": [],                                             // KitPedDefinitions, empty in every save
+ "$0xce95106e": {"$data": "0xc0d82033"},                        // WardrobeName: a game text label ("Dirt Bike"), or 0
+ "$0xd690d968": 0}                                              // 0, or 1 on one outfit: meaning unknown
+```
+
+11 of the 31 slots hold saved outfits: in every save each holds either the empty record (no garments, WardrobeName 0,
+flag 0) or a named outfit. The game names an outfit a player saves "Outfit" (`cbe62f7c`). The other 20 slots are the
+game's own (the outfit being worn, story outfits, sets of dozens of garments) and are never named or touched.
+
+The outfits offered are the mega save's 11 named outfits a character; 9 a character are the same record in the same
+slot in the "100%" save (`src` `both`). Jason: Dirt Bike, Football, Jumpsuit, Officer XXX, Mascot, Soldier, SWAT, Diver,
+Nudist, Police and Costume Party. Lucia: Dirt Bike, Lingerie, Stripper, Diver, Jumpsuit, Waitress, Colossus, Officer XXX,
+Nudist (twice) and Police. The names are the game's text for their labels. The 100% save's only other one, its
+player's own everyday outfit, is not offered.
+
+What it changes:
+
+- First, the chosen outfits' garments that are catalogue clothing for that character and that it lacks are added to
+  its wardrobe the way the Wardrobe adds them ([Items to add](#items-to-add-wardrobe-and-gear), within 4,422 Items
+  entries). Most of the garments are costume pieces that no save holds as an item, the two source saves included: they
+  can't be owned, and the outfit holds them as the source save does.
+- Then each chosen outfit is written into the slot it has in the source save, and only when that slot holds the empty
+  record exactly. The record's text is replaced by the source record's, byte for byte, and nothing else in the section
+  changes: not the player's own outfits, not the slot being worn (`ActiveOutfitSlot`), not the other slots.
+- A slot that holds anything else is left alone and its outfit skipped, so the same edit again changes nothing.
+
+The log has a line per character with garments added, `{"what": "items", "label": "Items added for saved outfits
+(Lucia)", "to": 2, …}` (as for items), then a line per character with outfits written: `{"what": "outfits", "label":
+"Saved outfits added (Lucia)", "from": "", "to": 10, "character": "lucia", "outfits": ["l-563e915a", …], "names":
+["Dirt Bike", …], "slots": ["563e915a", …], "garments": 57, "itemsAdded": 2, "notItems": 50, "bytes": 9023}`
+(`garments` counts the outfits' garments, `notItems` those that aren't catalogue clothing; `bytes`, on the first
+outfits line, is what PlayerAppearance grew by). Tested on a PS5 after title update 930.087.001, for Lucia and for
+Jason: the outfits copied are listed in the game and can be worn. The page keeps them behind its Experimental switch.
+
+Refused, with nothing written: `outfits_layout` (PlayerSavedOutfits isn't laid out as above: not the two entries in that
+order with their usual keys, not the 31 slots in order, a record of another shape, a game slot named, an outfit slot
+holding garments without a name), `not_offered` (not one of that character's outfits), `bad_request`, `verify_failed`,
+and the items' refusals for the garments it adds (`item_limit`, `items_layout`, `inventory_damaged`, `guid_overflow`).
+In the job's error they carry the `save_` prefix.
+
+### Robberies (Completion tab)
+
+```jsonc
+"completion": {"robberies": {"lines": ["bankjobs", "vaults"], "vaults": "likely"}}
+"completion": {"robberies": {"locations": ["63149819"], "vaults": ["22c7ce5a"]}}   // single locations and banks
+```
+
+`lines` is `"all"` or a list of `bankjobs`, `paydayloans`, `smashngrabs`, `stickups`, `vaults` and `convenience`;
+`stickups` is `"convenience"` (the default) or `"convenience_liquor"`. `vaults` says which banks get their vault marked:
+`"likely"` (the default: the five banks with a vault seen in game-written saves and the other large banks, 13 in all,
+so VAULTS HIT reads 13 and the game should show 8 / 8), `"known"` (only the five), `"large"` (the name versions 1.36 and
+earlier used, now the same as `"likely"`: the large banks alone missed Fleeca - Tequesta), `"none"`, or a list of bank
+ids. A vault on its own is written as the game writes a vault job, hit and vault without the fully-hit mark; a bank
+that is also marked fully hit gets both. Kiosks, delis and gun shops are read only: asking for one is refused with
+`not_offered`.
 
 ### Cheats (Completion tab)
 
@@ -376,13 +792,385 @@ job's error.
 The older shape still works as before, `{"trackers": ["0c7d4ae2", "d40c07aa"]}` or `{"trackers": "all"}` (all 62):
 it completes the chosen trackers only and leaves the unlock lists alone, which on a PS5 doesn't unlock the cheats.
 
-Each chosen cheat tracker that isn't complete is completed the way the game completes one when its condition is met:
-`isComplete` true and the empty parameter, nothing else. No counter or 100% line counts these trackers, so the
-checklist and the 100% figure stay as they are; the profile-wide awards, the goals and the unlock catalogs aren't
-touched. Tested on a PS5, that doesn't unlock the cheats: when the game unlocks one it also sets the cheat's entry in
-the unlock catalog (block 6df5d2cf) from 0 to 2, and that entry is known for only one cheat so far. The experimental Completion controls also accept `cheats: {"prepare": "<tracker id>"}` to synchronize an active tracker and its verified source counter one unit below the threshold. The advanced option `cheats: {"candidate": "<catalog item id>"}` completes the two reference trackers and sets a single existing candidate byte to 2. The candidate must belong to the observed list. Range rewards `maxAmmo`, `infiniteAmmo` and `noReload` in `rangeAccess.reward` prepare 24 qualifying medals for an in-game trigger. Refused: `cheats_layout` (the set isn't the 62 known trackers, or a
-record isn't shaped as the game writes it), `not_editable` (a record of another challenge set), `unknown_challenge`,
-`bad_request`, `verify_failed`. Errors carry the `save_` prefix in the job's error.
+### Garage: vehicles and properties
+
+`savedit.apply(b, {"garage": {...}})` adds vehicles to garage spots and gives garages and properties
+(`engine/garage.py`, data in `engine/garagedata.py`); the Garage section sends it as `garage` in `/api/patch`, and its
+log lines (`what: "garage"`, with a `label`, `from` and `to`) become the save's `changes`, like the other features'.
+Thanks to slaysohard on Discord for the mega save and the 100% save, which much of the catalogue comes from.
+Experimental. Tested on a PS5 after title update 930.087.001 only for a car added with its donor record, which the
+game delivered when asked; nothing else here is confirmed on a PS5 yet.
+
+```jsonc
+"garage": {
+  "add": [
+    {"model": "440851d8"},                              // Comet S2 at the first free spot, with its donor record
+    {"model": "c1e908d2", "spot": "72254fb4:1", "record": "donor"},
+    {"model": "9d0450ca", "record": "none"},            // a Maverick: never seen in a game-written garage
+    {"model": "2bd3b846", "edition": true},             // the Vintage Vice City '55 Stanier, as the game writes it before delivery
+    {"model": "0bba2261", "edition": true, "record": "donor"},  // the GTA+ Elegy, delivered (its garage comes with it)
+    {"model": "16186345", "spot": "3ce76600:0", "record": "donor", "plate": "LUC IA1"}   // a Chavos XS with the plate LUC  IA1
+  ],
+  "properties": {"give": ["3ce76600", "1d285cdb"], "ledger": true},
+  "plates": [{"key": "958e300a", "from": "EN4  76T", "to": "JAS ON2"}],  // a parked car's plate, by its record id: JAS  ON2
+  "experimental": false,                                // true to give safehouses, impound lots and the like, or park in a safehouse's parking
+  "autosave": true                                      // optional: this file is the Autosave, so keep it within the size limit
+}
+```
+
+**Models.** `model` is the 8-digit model hash (joaat of the model name) of one of the 334 models in
+`garagedata.MODELS` (the research catalogue). Each has a tag: `garage_seen` (172: its class, cars, SUVs, pickups, vans,
+bikes, is seen parked in a game-written garage; `seen` says whether this very model was), `garage_unseen` (157:
+aircraft, boats, military, emergency and police vehicles, trains, trailers and props, and off-road, truck, utility,
+industrial and transport classes, never seen in a game-written garage, so they may not spawn) and `edition` (5: the
+Ultimate Edition '72 Deviant, '70 Riata, '67 Transgressor and Kit Car and the Vintage Vice City '55 Stanier). Every
+model is offered, as the owner chose; the tag and the catalogue's `reason` say what is known.
+
+**Records.** `record` is `"donor"`, `"none"` or `"auto"` (the default). A donor is one vehicle record of the same model
+that some save holds (53 models: 32 from the owner's saves, 13 from the 100% save, 8 from the mega save), kept in the
+garage form the game writes when it parks a car: the header and the parts word stream as they were, one plate TLV
+(the template's `SGARAGE `, which is never written: the record gets the add's `plate` or Save Garage's own `SAV  GAR`,
+which the game doesn't show yet: see Plates), and
+its CRC-32 worked out again. It is written to the Vehicles section under a new id, which becomes the row's
+SaveKey. `"none"` writes SaveKey 0, as the game does for an edition car it hasn't delivered yet; the game makes the
+record when the car first spawns. `"auto"` uses the donor unless it still carries upgrade words (17 donors: game-written
+nitrous or upgrade words in the stream, listed in `upgrades`), and for an edition car means `"none"`. `"donor"` for a
+model without one is refused (`no_donor`).
+
+**Plates** (built on NexusRisen's pull request #38 and HelloMoon-1's pull request #41). A plate is the record's tag-7
+TLV, 8 bytes, which the game draws one position each; on a Leonida plate the state emblem covers positions 4 and 5. So
+the game writes its plates as 3 characters, 2 blanks, 3 characters: `EN4  76T`, its vanity-style `ZR0  FKS`, its
+placeholder `BOB  RU ` (40 of the 47 record/plate pairs in the owner's game-written saves; the other 7 are story and
+special plates). A plate written here is laid out the same way: up to 3 of `A-Z` and `0-9` left of the emblem and up
+to 3 right of it, a half shorter than 3 from its first position with spaces at its end, as the placeholder's `RU` is:
+`"NZT EST"` (or `"NZT  EST"`, as `read()` shows it, or `"NZTEST"`: without a space the first 3 go left) is `NZT  EST`,
+`"AB CDE"` is `AB   CDE`, `"ABC DE"` is `ABC  DE `, `"ABC"` is `ABC     `. Refused: `plate_characters` (anything but
+`A-Z`, `0-9` and the spaces between the halves, lower case too), `plate_too_long` (more than 3 on a side, or more than
+6 without a space, such as 1.37.0's earlier `NZTEST1`), `bad_plate` (nothing left of the emblem, a space at the start
+or the end, a third group, the game's placeholder `BOB  RU`, or not text). An add with a record may name its `plate`;
+without one it gets Save Garage's own `SAV  GAR` (an add without a record has none: `bad_request`). That plate doesn't
+work yet: it goes into the car's record, but on a PS5 after title update 930.087.001 an added car called with the phone
+came with a plate of the game's own. The field stays for a later fix. The log's `plate`,
+`to` and `from` are plates as `read()` shows them. `plates` changes the plate of a car the save has, named by its record id (`key`) with
+the plate `read()` gave (`from`): only the 8 plate bytes and the record's CRC-32 change. Only a car parked in a garage
+spot whose record is in the garage form (the plate TLV alone) and holds a real plate is changed (`read_only`
+otherwise): such a record keeps the car's plate from save to save, while a street record swaps it for the placeholder
+`BOB  RU` from one save to the next, and a car parked while its street record held the placeholder keeps it. Edition,
+personal and impounded cars and the story cars of a safehouse's parking are left alone. A key no car has, or another
+plate than `from`, is `stale_item`; a car whose record holds the new plate already is skipped. Tested on a PS5 after
+title update 930.087.001: a parked car shows its new plate in the game, a short left half too (`AB   CDE`).
+
+**Spots.** A spot id is `"<property>:<n>"` for a property's garage (spot `n` from 0) or `"<property>:ambient:<n>"` for a
+story safehouse's parking, as `read()` lists them; `"<property>"` alone takes its first free spot. A `garage_0N` has N
+spots. A spot is taken when a car under that garage uses it, or an edition car names that property and spot. Without
+`spot` the first free spot of the garages the save owns (or gets in the same edit) is used: garages first, then a story
+safehouse's own garage, then edition garages, `garage_02` from spot 1 as the game parks; parking spots only with
+`experimental`, and impound lots never (`bad_spot`). The car's row goes in Lucia's vehicles list under the `garage_0N`
+row, with its trunk (`vehicle_trunk_storage_<n>`) when every game-written row of the model has that size; ParkingSpots,
+Properties, a new serial, VehicleBitSets 32 with a record and 0 without, and the rest as the game writes a parked car.
+
+**Edition cars.** `"edition": true` (models `fe6d9e0b` Dominator Buggy, `0bba2261` Elegy, `2bd3b846` '55 Stanier) adds
+the Ultimate Edition Dominator Buggy, the GTA+ Elegy or the Vintage Vice City '55 Stanier the way the game writes them: in
+`vehicle_storage_exclusive` at the car's own slot, pointing at spot 0 of its edition garage, with its kit, registration
+and trunk. Without a record it is the car before delivery, exactly as the game writes it (SaveKey 0); with the donor
+record it is the delivered car, and its edition garage is given with it when the save lacks it. A save that has the car
+is left alone. `spot` isn't taken (`bad_spot`), and a model without an edition car is refused (`no_edition_car`).
+
+**Properties.** `give` lists property ids from `read()`. Each gets its rows exactly as every save that has it writes
+them (the property, its containers and their `garage_0N`, consecutive GUIDs), its unlock-list state the one the game gives
+it while owned, `propertiesowned` + 1 when the game counts it, and, for a garage Vice City Real Estate sells, the
+checking-ledger entry the game writes for a purchase (`Vice City Real Estate`, owner Lucia, the next EntryId, the
+running balance) with the amount 0, since nothing is paid; the oldest entry goes when the list holds 100, as the game
+keeps it. `"ledger": false` leaves the entry out, as the game does for the garages the story gives. 39 properties, by
+`kind`: `garage` 17 (12 seen in game-written saves, 5 only in the mega save, `layout: "mega"`; 82398b06, 72254fb4 and
+the stockyard are the ones the story gives in playthrough A), `edition` 3 (GTA+ `a5e222d4`, Ultimate Edition
+`3a65e599`, Vintage Vice City `6b73f22b`), and, only with `"experimental": true` (`experimental_only` otherwise):
+`safehouse` 5 (the story safehouses, which the story never lets coexist), `story` 1 (`398a64a7`, no garage), `impound` 11
+(every save has them) and `unavailable` 2 (garages no save shows on sale). Properties the save owns are skipped.
+
+**Not supported yet** (`not_supported_yet`): upgrades (`upgrades`, `engine`, `transmission`, `turbo`, `nitrous`,
+`boost`, `brakes`, `suspension`, `armour`, `stage`, `mods` in an add or at the top) and a `trunk` other than the model's own
+size (`read()` gives `trunk` per model; `null` when no game-written row shows it). Which item is which engine stage is
+not known yet: that needs a PS5 session.
+
+**Idempotent.** A property the save owns, an edition car it has, a car named without `spot` whose model it has, and a spot
+that holds that model already are skipped, so the same edit applied again changes nothing; the same edit of the same
+save always writes the same bytes. Whatever is added is checked after: the inventory must be the old one plus exactly
+the planned rows (each list's columns, Items, ParentGuids), every other inventory and section as it was, the records'
+checksums right.
+
+**Budgets.** Items may grow up to `money.ITEM_MAX` as for guns and items (4,095 less the 300 kept free where money.py
+has no `ITEM_MAX`): `item_limit`. At most 40 vehicles, as the phone lists (`vehicle_limit`). app.py refuses every
+Autosave edit whose memory.dat would pass `savedit.AUTOSAVE_MAX` (`autosave_too_big`); with `"autosave": true` the
+engine checks the same limit itself.
+
+Refused, with nothing written: `bad_request`, `bad_plate`, `plate_too_long`, `plate_characters` (a plate, as above),
+`read_only` (a plate the save doesn't hold as above),
+`stale_item` (a plate edit whose car or old plate isn't in the save), `unknown_model`, `unknown_property`, `experimental_only`,
+`not_supported_yet`, `no_edition_car`, `no_donor`, `no_free_spot`, `spot_taken`, `bad_spot`, `not_owned` (a spot of a
+property the save doesn't own or get), `garage_layout` (the inventory isn't shaped as the game writes it, or an owned
+property's rows don't match its layout), `inventory_damaged` (a Guid used twice, Items not listing every row once, a
+dangling parent index, a ParentGuids entry without a child), `item_limit`, `vehicle_limit`, `guid_overflow`,
+`autosave_too_big`, `verify_failed`. In a job's error they carry the `save_` prefix.
+
+`garage.read(b)` (`GET /api/garage`) gives what the Garage section needs: `vehicles` (each with `model`, `label`, `where`:
+`garage`, `exclusive` (an edition car), `impound` (in an impound lot, or marked impounded) or `storage` (a personal
+car outside), `property`, `spot`, `spotId`: the spot it stands in as `spots` names it, or `null`, and `record`), `spots`
+(`id`, `property`, `label`, `garage`, `ambient`, `index`, `free`, `experimental`) and `freeSpots`,
+`properties` (all 39: `id`, `kind`, `label`, `name`, `owned`, `layoutOk`, `experimental`, `layout`, `garages`, `catalog`
+(the unlock state), `counted`, `sold`, `storyGiven`), `catalogue` (all 334: `model`, `name`, `label`, `class`, `tag`,
+`seen`, `trunk`, `edition`, `reason`, `owned`, `donor` with `source`, `words`, `bytes`, `upgrades` and `note`, and
+`editionCar`), `editionCars`, `propertiesOwned` (`value`, the game's `rule` and whether they agree), `items`, `itemsFree`,
+`itemLimit`, `itemReserve`, `itemMax`, `maxVehicles`, `size`, `autosaveMax`, `upgrades` and `trunks` (`supported` and
+`why`), `tags` and `problem` (a refusal code when the save can't be edited).
+
+## Xbox saves (experimental, not tested on an Xbox yet)
+
+engine/xboxsave.py reads and writes GTA VI's own save container, so a story save in the Xbox Series format can be
+edited like a PS5 one. Nothing of it has been tried on an Xbox: every response says `"experimental": true` and
+`"tested": false`, and the page should say "Not tested yet" wherever it offers it. Story saves only (`SARC0000` to
+`SARC0015`); the Player and SettingsProfileSettings files are refused.
+
+**There is no known way to copy a save to or from a retail Xbox Series console.** Microsoft's console has no file
+access, no USB copy and no save export; Dev Mode doesn't run retail games; the official tool that downloads cloud saves
+is for the game's publisher; unofficial cloud downloaders only read, and none is known to put a save back. So these
+endpoints are for files a player already has, and for when a way to move them appears.
+
+### The container
+
+GTA VI writes every story save as an ASAV container, on PS5 (where GarlicSaves takes it apart: the JSAV Save Garage
+edits is its content, and the container itself comes back in `chives.dat`) and on Xbox alike:
+
+| Offset | What |
+|---|---|
+| 0x000 | `ASAV`, then the version: **1 on PS5, 2 on Xbox** |
+| 0x008 | kind (1 a story save), 3, and the flags 0x180 (encrypted, with an integrity trailer) |
+| 0x018 | 0x170 + the packed size, 0x170 + the JSAV's size |
+| 0x020 | when the game saved (Unix seconds), then the title the load menu shows (UTF-16) |
+| 0x128 | the slot: `SARC0000`… (`SARC0015` is the Autosave, `sdimg_sce_sdmemory/memory.dat` on PS5) |
+| 0x150 | 0x10000 on the Autosave; the PS5's `SAVEDATA_LIST_PARAM`; the completion percentage (float); the slot's number |
+| 0x160 | the header checksum (Jenkins one-at-a-time over signed bytes, seeded 0x4BF672ED, of the header with this field zeroed) |
+| 0x168 | the container's end |
+| 0x170 | AES-256-CTR of the PKCS#7-padded LZ4 block of the JSAV, then a 32-byte integrity trailer (HMAC-SHA256) |
+
+A PS5 save and an Xbox save of the same progress have the same encrypted bytes: converting one into the other changes
+the version, the checksum and the trailer, nothing else ("1 to 1"). On PS5 the Autosave file is a fixed 2 MiB with old
+bytes after the container's end; an Xbox blob ends with the container. On Xbox the game keeps each slot in a
+connected-storage container named after it, holding two blobs: **Save Game Data** (the container, version 2) and **Save
+Game Header** (296 bytes made from it: a version, 6; the data's size and joaat; its time, list value, both sizes and
+title; and a joaat chained over those). The whole layout is in engine/xboxsave.py.
+
+### The key values
+
+Decrypting, packing and the trailer need four values (the AES key, the counter's start and the trailer's two SHA-256
+states) that are the same for every save. **Save Garage has none of them.** They are read, as text and never run, from a
+copy of `gta6_save_tool.py` in alfizari's GTA-6-Save-decrypt (commit ea3b8f4, SHA-256
+`c3d68ab1112b276d2bb91ceab80ad757e29e5216860b111b9e23ed3574605be4`; it has no licence, so Save Garage doesn't ship it)
+or from the JSON Save Garage keeps them in, and they must match `xboxsave.KEYS_FINGERPRINT`, a SHA-256 of them that can't
+be turned back into them. They are kept as `xbox/keys.json` in the data folder, mode 600. `inspect`, the header, its
+checksum and the Save Game Header need no key.
+
+### Endpoints
+
+All of them answer this computer only (a client from elsewhere gets HTTP 403, whatever `SAVEGARAGE_ALLOW` says), need
+no console and no GarlicSaves sign-in, and send nothing anywhere: the one download, the key file, happens only when the
+user asks for it. Uploads are raw `application/octet-stream` bodies of 1 byte to 32 MiB (the key file at most 256 KiB),
+as for the local files of pull request #34. Errors are HTTP 409 `{"error": "<code>", "detail": "…"}`.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET /api/xbox/status` | none | `{"experimental": true, "tested": false, "keys": false, "keysSource": "<the file's address>", "keysSourceSha256": "…", "maxBytes": 33554432, "imports": [{"id", "name", "slot", "title", "platform", "created"}]}`, newest import first |
+| `POST /api/xbox/keys` | the key file (octet-stream) | Keeps its four values once they match the fingerprint (`xbox_keys_unknown` otherwise). Answers the status |
+| `POST /api/xbox/keys` | `{"fetch": true}` | Downloads the key file from its published address (HTTPS through the proxy in use, at most 256 KiB) and keeps its values only when it is exactly that file. Only on the user's request |
+| `POST /api/xbox/keys` | `{"forget": true}` | Removes the kept values |
+| `POST /api/xbox/inspect` | any file | What it is, without the key and without keeping anything (below) |
+| `POST /api/xbox/import` | an Xbox "Save Game Data" blob; a PS5 container or a GarlicSaves `chives.dat` is read the same way | Checks and decodes it, keeps the container and its JSAV under `xbox/imports/<id>/` in the data folder (the last 20 imports) and answers what `inspect` does, plus `id`, `created`, `source` (`asav` or `slayer`), and `ps5`: `{"subtitle", "listParam"}`, what a PS5 slot's `param.sfo` would show for it (`SUBTITLE`, and `SAVEDATA_LIST_PARAM` as `listParam` gives it) |
+| `GET /api/xbox/jsav?id=…` | none | The import's JSAV, as `application/octet-stream`, named like the local files (`SARC0003`, or `memory.dat` for the Autosave) |
+| `POST /api/xbox/export?id=…` | none, or the edited JSAV (octet-stream) | The import as an Xbox save: as it came when there is no body or the JSAV is unchanged (a PS5 container converted 1 to 1), else the edited JSAV packed into a new container that keeps the import's title, slot, time and percentage. Answers a zip (below) |
+| `POST /api/xbox/export?slot=…` | none | A slot of the PS5 download (`sdimg_SAVEDATASARC0001`, `sdimg_sce_sdmemory`) as an Xbox save: unedited, the game's own container from the slot's `chives.dat`, converted 1 to 1 and checked against the decrypted copy; once Save Garage edited it, the edited save packed into a new container with the slot's header. Refused with `busy` while a task runs. Answers a zip |
+
+`inspect` (and `import`) describe a file as:
+
+```jsonc
+{
+  "format": "asav",               // asav (a container), slayer (a GarlicSaves chives.dat holding one), jsav (already
+                                  // decoded: open it as a local file), save-game-header (the 296-byte blob), unknown
+  "platform": "xbox",             // or ps5 (version 1)
+  "version": 2, "kind": 1, "slot": "SARC0003", "name": "SARC0003",   // name: memory.dat for the Autosave
+  "title": "Mission name", "time": 1795000000, "autosave": false, "percent": 32.67,
+  "listParam": "30a41c00",        // the 4 bytes at 0x154 as the file stores them, the PS5's SAVEDATA_LIST_PARAM
+  "encrypted": true, "checksumOk": true, "story": true, "packedSize": 403233, "size": 1306752, "fileSize": 403440,
+  "supported": true, "why": null  // why: the refusal code when supported is false
+}
+```
+
+An export is `application/zip`, named `SARC0003-xbox.zip`: `SARC0003/Save Game Data`, `SARC0003/Save Game Header` and
+a `README.txt` saying what they are and that they are not tested on an Xbox. Every container written is decoded again
+and must give back the JSAV it was made from; a container converted 1 to 1 keeps the game's own encrypted bytes.
+
+Error codes: `xbox_bad_upload` (not octet-stream, empty or too big), `xbox_not_a_save`, `xbox_already_decoded` (a
+JSAV: open it as a local file), `xbox_header_blob_only` (the Save Game Header blob, not the save), `xbox_not_story` (a
+Player or settings file), `xbox_unknown_version`, `xbox_unknown_flags` (a container the game doesn't write for a story
+save), `xbox_bad_header`, `xbox_bad_checksum`, `xbox_truncated`, `xbox_bad_tag` (the integrity trailer doesn't match:
+damaged, or not written by the game), `xbox_bad_padding`, `xbox_bad_lz4`, `xbox_size_mismatch`, `xbox_not_jsav`,
+`xbox_bad_jsav`, `xbox_too_big`, `xbox_container_mismatch` (a slot's `chives.dat` doesn't hold the save decrypted next to
+it), `xbox_no_container` (GarlicSaves sent no `chives.dat` with the slot), `xbox_no_import`, `xbox_keys_missing`,
+`xbox_keys_unknown`, `xbox_keys_download`, `xbox_verify_failed`, and `no_slot`, `busy` and `bad_request` as elsewhere.
+
+### With the local files of pull request #34
+
+The page no longer calls these endpoints itself: Open a save file goes through `/api/platform/` (below), which opens
+an Xbox save, and a save from VIctory or Whiplash, in the same local-file editor as a decrypted PS5 save and writes it
+back for each platform. `/api/xbox/` stays for tools and tests. An edited save goes to a PS5 slot through
+`/api/recover-slot`, as every local file does; the PS5 slot keeps its own mission title.
+
+## Saves from other platforms (experimental, not tested there yet)
+
+engine/platforms.py finds the story saves in what a player has from an Xbox Series, VIctory or Whiplash, opens one in the
+editor as a file on this computer (the local files of pull request #34, `localEdit`), and writes the edited save back
+the way each platform takes it. VIctory and Whiplash are PC ports of the Xbox Series build and keep its save format;
+Save Garage reads and writes only the saves themselves and never touches a game's folders: every result is a new file
+the player puts in place. None of it has been tried on an Xbox, VIctory or Whiplash yet, nor a save from one of them on
+a PS5: every answer says `"experimental": true` and `"tested": false`, and the page shows "Experimental, not tested yet".
+Story saves only (`SARC0000` to `SARC0015`).
+
+**An edited save can't go back onto a retail Xbox Series console.** Xbox cloud storage refuses uploads from other apps
+(HTTP 403 for every token a community tool can get; the write path needs the publisher's developer account), there is
+no USB copy or save export on the console, and Dev Mode doesn't run retail games. What does work is one way: a player
+downloads their own cloud save, read-only, with a tool such as
+[xbox-cloud-save-downloader](https://github.com/ardax12/xbox-cloud-save-downloader) (MIT), which signs in on
+Microsoft's own page. Save Garage links to it and never bundles, runs or automates it, never signs in to Microsoft and
+never handles Microsoft credentials. The downloaded save then opens here and goes to a PS5 (below), to VIctory or
+Whiplash, or comes back out as Xbox files for PC builds.
+
+### What goes in
+
+`POST /api/platform/inspect?name=<file or folder name>` takes one upload as `application/octet-stream`, 1 byte to
+64 MiB (`maxUpload`): a single file, or a zip. The page makes a folder the player chooses into one zip first (stored,
+UTF-8 names), with only the files a save is made of: a slot's blobs and manifest, everything under `saves/` and
+`storage/`, PS5 save files, and an Xbox download's blobs and `wgs/` files. What it recognises (`kind`):
+
+| `kind` | What | `platform` |
+|---|---|---|
+| `jsav` | a decrypted PS5 save (`memory.dat`, `SARC0001`, with an optional extension) | `ps5` |
+| `asav` | one save container: PS5 (version 1), or the Xbox format (version 2: an Xbox "Save Game Data" blob, or a VIctory or Whiplash slot's file `0`) | `ps5` for version 1; else `xbox` for a file named Save Game Data, `victory` for a slot's `0`, or what the name says (`xbox` when it says nothing) |
+| `slayer` | a GarlicSaves `chives.dat` holding a PS5 container | `ps5` |
+| `xbox-zip` | an Xbox cloud save download: `SARCnnnn/Save Game Data` (with its `Save Game Header`), as Save Garage writes it and as the downloaders' `reconstructed/` folder has it, or their `wgs/` folder (`containers.index` version 14, `container.N`, blobs named by GUID) | `xbox` |
+| `profile` | a VIctory profile zip: F1 > EXPORT SAVE's zip of `saves/` and `storage/`, or a "backup before import" zip; `saves/` or `storage/` may have folders around them, or the zip may start at the player's, the title's or a container's folder, as VIctory's import takes them | `victory` |
+| `backup` | a title-folder backup: the game's `7952987A/` folder with `saves/` and `storage/` | `whiplash` |
+| `ps5-zip` | a PS5 save folder zipped (`sdimg_SAVEDATASARCnnnn/SARCnnnn`, `sdimg_sce_sdmemory/memory.dat`, with `chives.dat` and `param.sfo`) | `ps5` |
+| `files` | a zip of loose save files of the kinds above | from their versions |
+
+The answer is kept (the newest 12 uploads, in the data folder's `platform/uploads/`) for open and export:
+
+```jsonc
+{
+  "id": "<24 hex digits>", "fileName": "GTA VI saves export.zip", "created": 1795000000, "size": 2531840,
+  "kind": "profile", "platform": "victory",          // where it most likely comes from
+  "platforms": ["victory", "whiplash", "xbox"],       // where it could come from: the page lets the player say
+  "profile": {"player": true, "settings": false, "storage": true, "containers": 4, "wrapper": "", "skipped": 0},   // profile and backup only
+  "supported": true, "why": null,                     // why: a refusal code when no save can be opened
+  "experimental": true, "tested": false,
+  "saves": [{"id": 0, "slot": "SARC0001", "name": "SARC0001", "title": "Hidden Charges", "time": 1795000000,
+             "percent": 61.38, "autosave": false, "version": 2, "encrypted": true, "supported": true, "why": null,
+             "folder": "SARC0001~…", "path": "…"}]    // folder: in a profile; path: in a zip of files
+}
+```
+
+`inspect` needs no key values. An encrypted save (`encrypted: true`) opens only once the key file is set up
+(`/api/xbox/keys`, in "Xbox saves" above); the page offers the opt-in download and loading the file by hand.
+
+`POST /api/platform/open` with `{"id", "save": <the save's id>, "platform"?}` decodes that save, checks it, and opens it
+as a file on this computer (the state's `localEdit` is true, `slots` holds just it), then answers the state.
+`platform` is where the player says it comes from, one of the upload's `platforms`: the file alone can't tell an Xbox,
+VIctory or Whiplash save apart. Refused with `busy` while a task runs or another file is open on its own.
+
+While it is open, `state.platform` says where it came from:
+
+```jsonc
+{
+  "source": "victory", "platforms": ["victory", "whiplash", "xbox"], "kind": "profile",
+  "slot": "SARC0001", "name": "SARC0001", "title": "Hidden Charges", "fileName": "GTA VI saves export.zip",
+  "container": true,          // the game's own container is kept, so an unchanged save goes back 1 to 1
+  "base": {"kind": "profile", "profile": {…}, "saves": [{"slot", "name", "title", "percent", "supported"}]},   // or null
+  "experimental": true, "tested": false
+}
+```
+
+It is kept with the file (its `platform/` folder in the data folder's `decrypted-edits/<id>/`), so a save edited this
+way opens again from the list with its platform (`GET /api/local-library` gives each file's `platform`, or null). A
+save of a PS5 download opened on its own (`/api/open-backup-slot`) has `state.platform` too, `kind` `download`, with
+the game's container from the slot's `chives.dat`, so it can go to another platform 1 to 1.
+
+### What comes out
+
+`POST /api/platform/export` with:
+
+- `target`: `xbox`, `victory`, `whiplash` or `ps5-file`;
+- either `selectionId` (the file open on its own, as saved: unsaved edits are left out) or `file` (a save of the open PS5
+  download, edited or not, e.g. `sdimg_SAVEDATASARC0001`);
+- `slot`: the story slot it takes there (default: its own);
+- `mode`: `xbox` `blobs`; `victory` `profile` (into the player's profile zip, with every other save kept), `alone`
+  (this save only: VIctory's import then replaces all their saves) or `folder` (the slot's folder only); `whiplash`
+  `backup` (the same title-folder backup with only this slot changed) or `folder`;
+- `base`: the profile or backup to write into, `source` (the one the save came from: the default), an upload's `id`
+  (a profile or backup zip the player gave at export time), or `none`.
+
+| Target, mode | The download | How it goes in |
+|---|---|---|
+| `xbox` | `SARC0003-xbox.zip`: `SARC0003/Save Game Data` (the container, version 2) and `SARC0003/Save Game Header` | For PC builds that read the Xbox files. It can't go back onto a retail Xbox |
+| `victory` `profile` | `Save Garage - SARC0003 for VIctory.zip`: the player's `saves/` with only that slot changed, the Player profile kept, without the settings containers and `storage/` (VIctory's own export leaves them out, and its import keeps the player's) | Put it in VIctory's Saves folder, where F1 > EXPORT SAVE puts its zips, then F1 > IMPORT SAVE, and restart the game: VIctory zips the old saves first ("backup before import …"), then replaces `saves/` whole |
+| `victory` `alone` | the same zip with this one save | The same; every other save the player has on VIctory goes |
+| `victory` or `whiplash` `folder` | `Save Garage - SARC0003 folder.zip`: `7952987A/saves/…/SARC0003~<hash>/v<N>/` with a version above any the player has (1000 when the profile isn't known) | With the game closed, copy `7952987A` into the game's data folder and let it merge; the game reads the newest version |
+| `whiplash` `backup` | `Save Garage - SARC0003 for Whiplash.zip`: the same title-folder backup, settings and `storage/` too, with only that slot changed | With the game closed, rename the old `7952987A` folder (to `7952987A-before`), put this one in its place. Whiplash has no published import; a build with F1 > IMPORT SAVE takes the VIctory zip |
+| `ps5-file` | the decrypted file (`SARC0003`, or `memory.dat` for the Autosave), ending with the zero bytes the game writes after its JSON | Into a PS5 download's save through `/api/recover-slot` (below) |
+
+Each zip has a `README - Save Garage.txt` saying the same, and that it is experimental. Every container is written for
+its slot: an unchanged save in its own slot keeps the game's encrypted bytes (only the version, the header checksum and
+the integrity trailer differ between PS5 and Xbox, "1 to 1"); an edited one is packed under the header it came with,
+else the destination slot's header from the player's profile, else a header made for it (its title, now, and the 100%
+figure the checklist reads; the PS5's list value, which follows the mission, can't be worked out and is 0). Every zip
+written is read back like an upload: the slot must decode to exactly the save, and every other entry must be unchanged.
+
+The answer is kept (the newest 12, in `platform/exports/`):
+
+```jsonc
+{"id": "<24 hex digits>", "name": "Save Garage - SARC0003 for VIctory.zip", "size": 2502144, "target": "victory",
+ "mode": "profile", "slot": "SARC0003", "from": "SARC0003", "source": "xbox", "created": 1795000000,
+ "summary": {"how": "replaced", "version": 4, "others": ["SARC0001", "SARC0015"], "player": true, "withProfile": true,
+             "title": "Hidden Charges", "header": "container", "unchanged": false},
+ "experimental": true, "tested": false}
+```
+
+`GET /api/platform/download?id=…` answers the file (`application/zip`, or `application/octet-stream` for `ps5-file`)
+with `Content-Disposition: attachment` and the name in both forms (ASCII and RFC 5987).
+
+`GET /api/platform/status` answers what `GET /api/xbox/status` does (whether the key file is set up, where it is
+published, the imports), plus `maxUpload`, `platforms` (`ps5`, `xbox`, `victory`, `whiplash`) and `targets`.
+
+All of them answer this computer only (HTTP 403 for any other client, whatever `SAVEGARAGE_ALLOW` says), need no PS5
+and no GarlicSaves sign-in, and send nothing anywhere: the one download is the key file, and only when the player asks.
+
+### To a PS5
+
+A save from another platform reaches a PS5 the way any file on this computer does (pull request #34): with it open,
+"Prepare to send to the PS5" closes it and keeps the edited file, the player opens a download of their PS5 and chooses
+the save it replaces, and `POST /api/recover-slot` puts it in that save (GarlicSaves encrypts it for the signed-in
+account; the save keeps its own mission title on the PS5). Then the download goes back with Send back as usual, and
+"Put the originals back" undoes it. The Autosave keeps its 2,080,000-byte limit. The page shows these steps, from the
+Xbox cloud download to Send back, wherever the player is on the way.
+
+### Errors
+
+HTTP 409 `{"error": "<code>", "detail": "…"}`: `platform_no_saves` (nothing Save Garage recognises), `platform_too_big`,
+`platform_bad_zip` (a link, an encrypted entry, a name that could leave its folder, a device name, a duplicate),
+`platform_bad_manifest`, `platform_missing_blob`, `platform_slot_mismatch` and `platform_header_mismatch` (a damaged
+slot folder), `platform_not_xbox` and `platform_not_ps5` (a save of the other format among its files),
+`platform_jsav_name` (a decrypted save whose name doesn't say which save it is), `platform_json_only` (save data as text),
+`platform_not_a_profile` (a base that isn't a profile or backup), `platform_need_profile` (a VIctory profile import or a
+Whiplash backup without the player's zip), `platform_bad_slot`, `platform_no_upload`, `platform_no_such_save`,
+`platform_no_export`, `selection_changed`, `no_slot`, `busy`, `bad_request`, and the `xbox_*` codes of "Xbox saves" above
+(`xbox_keys_missing` when an encrypted save needs the key file).
 
 ## Signing in to GarlicSaves
 
@@ -425,24 +1213,62 @@ folder, written with mode 600 (a `config.json` holding a sign-in that others can
 (engine/bootstrap.py) never write to the data folder's `config.json`. The `workerKey` setting of versions before 1.30.0
 is no longer read.
 
-## Local decrypted files and transfer reuse
+## Saves on this computer
 
-`POST /api/local-open?name=SARC0000` accepts raw application/octet-stream JSAV data (up to 32 MiB); `memory.dat` is also accepted. The response is the editor state with `localEdit: true`. Use the normal slot, preview and patch APIs. Include the current `selectionId` in the patch. This mode stores local edits without signing in or packaging for a console. Export with `GET /api/local-file?selectionId=…`. Close with `POST /api/local-close` and the same selection ID. Use the existing recover-slot endpoint to package the saved result for a selected destination.
+Every download stays on this computer, so it can be opened again, and a decrypted save file can be edited without the PS5
+(pull request #34). These endpoints answer this computer only (loopback clients), even with `SAVEGARAGE_ALLOW` set, and
+while a file is open on its own every other client is refused.
 
-`GET /api/local-library` lists saved local edits. Reopen an entry with `POST /api/local-reopen` and its `id`. For a selected console, `GET /api/local-history` lists earlier downloads. `POST /api/open-history` takes the selected `session` and checks its local files before opening.
+- `GET /api/local-history`, with a PS5 chosen: its downloads (`sessions`, the newest first), the ones sent back (`sent`)
+  and `recoveries`, each `{"id": "<download>/<copy>", "date": "<download>", "created": <Unix time it was made>}`.
+  `POST /api/open-history` with `{"session": "<download or recovery id>"}` opens one as the download to edit and send,
+  whatever its age (the page warns first about an older one, or one sent back before), after checking its backup
+  (`incomplete_backup`).
+- `GET /api/offline-backups`, before a PS5 is chosen: every download on this computer, as `<console>/<date>`; with
+  `?backup=<id>`, its decrypted story saves, `{"slots": {"SARC0001": "<mission title>", "memory.dat": "…"}}`.
+  `POST /api/open-backup-slot` with `{"backup", "name"}` opens one of them on its own.
+- `POST /api/local-open?name=SARC0001` (or `memory.dat`) with the decrypted file as `application/octet-stream`, up to
+  32 MiB, opens a file on its own. `GET /api/local-library` lists the files saved that way
+  (`{"files": [{"id", "name", "modified", "platform"}]}`, `platform` being where a save opened from another platform
+  came from, or null), and `POST /api/local-reopen` with `{"id"}` opens one again, with its platform.
 
+While a file is open on its own, `localEdit` is true and `slots` holds just it. `/api/patch` (with the state's
+`selectionId`) saves the edited file on this computer, without GarlicSaves (stage `local_saved`): it ends where its JSON
+does, then has the zero bytes the game writes there, a zero byte and 1 to 16 more up to the next 16-byte boundary (pull
+request #42). `/api/restore` drops the edit. `GET /api/local-file?selectionId=…` answers the file as saved (Export), and
+`POST /api/local-close` with `{"selectionId"}` closes it and brings back what was open before. Anything else but the
+preview, stunt edits, cancel, quit, the network check and the update controls is refused then with `selection_changed`.
 
+A file goes back to a PS5 in a save of one of its downloads: with that download open,
+`POST /api/recover-slot?file=<save>&source=<file name>&selectionId=…`, with the file as `application/octet-stream`,
+starts a `recover` job (stages `recover_check`, `encrypting`, `importing`, `ready_to_upload`). The file must be a story
+save that fits the save's image, with nothing after its JSON but zero bytes (at most 17, the most the game writes), and
+moving progress between the Autosave and a manual save needs `confirmTypeChange=1`. It goes in with the game's zero
+bytes in place of its own (as a file saved on this computer has them), and the Autosave's 2,080,000-byte limit counts
+them. The save keeps its own mission title on the PS5. The job copies
+the download into a recovery copy in its `recoveries` folder, keeps the save's own file as `before-recovery` (Undo all
+edits puts it back) and makes the copy the open download; its `recovery-source.json` says what it was made from and when
+(`created`, Unix time). The three newest copies of each download are kept, by that time. A recovery cut short by closing
+Save Garage leaves a `.recovery-*` working copy in the console's sessions folder, which the next recovery, or choosing the
+PS5 while no job runs, takes out. After a restart, the recovery in use (`active-recovery.txt`) comes back as a download
+does: within `RESTORE_HOURS` (6) of when it was made, not once its download was sent back, and not from a download used
+again (pull request #33); otherwise the latest download decides.
 
+In `state`: `selectionId` changes whenever what is open does (a download, a restore, a recovery, a file opened or
+closed). `/api/patch`, `/api/restore` and `/api/recover-slot` carry it, and one that no longer matches is refused with
+`selection_changed`. `draftSession` stays the same for a download across restarts, so the page keeps its unsaved edits.
+`snapshot` is the open download's `date` (its folder name), whether it was `sent` back before and whether it is `older`
+than the newest download. In a recovery copy, `recoveredFrom` is an opaque id of the session it was made from,
+`recoveredSlot` the save that holds the file, and that slot's `recovered` is true. `backupReady` says whether the
+originals still match the hashes taken at the download (`orig/hashes.json`; a download from before keeps the hashes of
+its originals the first time) and the edited library its manifest: `null` while a job runs. Polls hash only files that
+changed; `?verifyBackup=1` checks everything again. Sending back, Undo all edits (the originals only) and a recovery
+check it first and end with `incomplete_backup` when it fails.
 
-
-The offline library endpoints accept loopback clients only. GET /api/offline-backups lists downloads; pass ?backup=ID for its slot names. POST /api/open-backup-slot takes backup and name. GET /api/local-history includes sent session IDs. GET /api/state includes draftSession (stable across reopening a session) and snapshot.date, older, and sent. A recovery copy is stored under the original download’s recoveries directory. The local_saved stage means edits are written locally.
-
-`GET /api/local-history` also lists `recoveries` with an opaque `id`, the original download `date` and a `created` Unix timestamp. The last selected recovery can reopen after restart. The three most recent copies per download are retained.
-
-`GET /api/state` includes `backupReady` (null during a job). Normal polls reuse hashes for unchanged files. Pass `?verifyBackup=1` for a fresh check. Before recovery or sending, both the working manifest and the original images are checked. Legacy downloads without original hashes establish their baseline from the original backups on first use. Undo verifies those backups independently before restoring the working copy.
-
-For recovery, `source` is the original filename (`SARC0000` through `SARC9999` or `memory.dat`). Moving between autosave and manual save requires explicit confirmation and `confirmTypeChange=1`. The destination keeps its mission title. Poll the `recover` job for completion. Errors include `invalid_recovery_file`, `incomplete_backup`, `recovery_import_failed` and `recovery_interrupted`.
-
+Errors: `invalid_recovery_file` (not a decrypted story save Save Garage can open, too large, or a crossing without
+`confirmTypeChange`), `incomplete_backup`, `recovery_import_failed` (the save didn't check out once the file was in it;
+nothing changed), `recovery_interrupted` (cancelled, or what was open changed, during the job), `selection_changed`,
+and `bad_slot` (a save, download or saved file that isn't there).
 
 ## Updates
 
@@ -461,6 +1287,9 @@ For recovery, `source` is the original filename (`SARC0000` through `SARC9999` o
   copy doesn't install: notify mode, automatic updates off, or a version needing a new Python runtime, `error`
   `runtime`, not downloaded again), `failed` (`error` says why) or `check_failed` (GitHub couldn't be read; `error`
   `check_failed`).
+- A desktop app's folder (`Save Garage.exe` and `app`, no `Start Save Garage.bat`) updates like the Windows zip, from
+  the same file: only `app` is replaced, never the program. A release whose `build.json` has a `shellMin` newer than
+  the running app (`SAVEGARAGE_SHELL`) is `available` with `error` `runtime`, like one that needs a new Python runtime.
 - `current` is this version, `latest` the newest one found. `notes` is the GitHub release page of `latest` (or of this
   version), for the release notes and the downloads. `installed` is set in the first run of a version the updater
   just installed. `canRestart` is true while an update is staged and no task runs; `restarting` once it restarts.

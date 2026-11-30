@@ -13,6 +13,8 @@
   const KEY = 'save-garage-language';
   // parts of the page that hold names from the game or the save, never translated
   const SKIP = 'script, style, input, textarea, select, option, [data-no-i18n], .weapons, #allrows, .crumbs, .review, .ck td.key small, .means, #version';
+  // the same for attributes, except that a text box's placeholder and aria-label are the page's own words (its value never is)
+  const SKIP_ATTRS = SKIP.replace('input, textarea, ', '');
   const ATTRS = ['placeholder', 'aria-label', 'title', 'alt'];
   const NUM = /(?<![A-Za-z0-9.])[-+]?\$?\d(?:[\d,]*\d)?(?:\.\d+)?%?(?![A-Za-z0-9])/g;   // numbers, not the 5 in PS5
   const SPLIT = /(?<=[.!?…:])\s+(?=[A-Z0-9"“'‘$(¡¿])/;
@@ -78,6 +80,8 @@
   const seen = new WeakMap();                          // text node -> {en, out}
   const seenAttr = new WeakMap();                      // element -> {attr: {en, out}}
   const skipped = el => !!(el && el.closest && el.closest(SKIP));
+  const skippedAttrs = el => !!(el && el.closest && el.closest(SKIP_ATTRS));
+  const FIELDS = 'input[placeholder], input[aria-label], textarea[placeholder], textarea[aria-label]';
   function doText(node) {
     const rec = seen.get(node);
     let en = node.data;
@@ -105,7 +109,11 @@
   function walk(root) {
     if (!root) return;
     if (root.nodeType === 3) { if (!skipped(root.parentElement)) doText(root); return; }
-    if (root.nodeType !== 1 || skipped(root)) return;
+    if (root.nodeType !== 1) return;
+    if (root.querySelectorAll) {                       // text boxes, which the walk below leaves out: their placeholder and aria-label
+      for (const el of [root, ...root.querySelectorAll(FIELDS)]) if (el.matches?.(FIELDS) && !skippedAttrs(el)) doAttrs(el);
+    }
+    if (skipped(root)) return;
     doAttrs(root);
     const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: n => n.nodeType === 1 ? (skipped(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) : NodeFilter.FILTER_ACCEPT});
@@ -118,7 +126,7 @@
     try {
       for (const m of list) {
         if (m.type === 'characterData') { if (!skipped(m.target.parentElement)) doText(m.target); }
-        else if (m.type === 'attributes') { if (!skipped(m.target)) doAttrs(m.target); }
+        else if (m.type === 'attributes') { if (!skippedAttrs(m.target)) doAttrs(m.target); }
         else for (const n of m.addedNodes) walk(n);
       }
     } finally { obs.takeRecords(); busy = false; }

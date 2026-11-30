@@ -16,10 +16,14 @@ WHAT IT CHANGES (each value is replaced in place after its old token is checked;
     the game. Leaving them would keep progress made toward a different level (focus points reach 156 within level
     1), which could move the level again as soon as the game counts them. The floats, timestamps and lists beside
     them stay as the game wrote them.
+  * The same record's $0x98a91935, strength progress in quarter levels: the strength level is floor(value / 4) in every
+    game-written record (0, 4, 8, 16, and 1 at level 0). When strength is set and the value is outside the new level,
+    it becomes 4 x the level, the start of it (an older Save Garage edit left 0 at level 4).
   * Stats section 0635cbd9: currentlevel.muscle, currentlevel.cardio and currentlevel.focus for charlucia and charjason.
-    For cardio and focus numlevelups is set too, so that currentlevel = numlevelups - numleveldowns stays true, as it
-    is in every game save. Strength is set straight by the story in places (that rule doesn't hold for it), so its
-    counters are left alone.
+    For cardio and focus numlevelups is set too, so that currentlevel = numlevelups - numleveldowns, as it is in every
+    save of the owner's two playthroughs. The game doesn't keep that as a rule (in the 100% save cardio went up 5 and 4
+    times and down 4 times to reach 3), so this only keeps the counters plausible. Strength is set straight by the
+    story in places, so its counters are left alone.
 
 EVIDENCE (dev_scratch/check_levels_module.py: the 22 distinct game saves of the research set, 44 character records)
   * Cardio and focus agree between the two copies in all 44 records, strength in 40. The other four are Jason's
@@ -31,7 +35,10 @@ EVIDENCE (dev_scratch/check_levels_module.py: the 22 distinct game saves of the 
     cardio and focus, so the highest values are 4, 3 and 3 (Lucia's story-set strength 4 shows as full). Game saves
     hold strength 0 to 4, cardio and focus 0 to 2.
   * $0x149f1b42 is Lucia and $0x6e3c5198 Jason: the levels line up with charlucia's and charjason's stats that way
-    round in every save, and only strength ever goes down (numleveldowns is 0 for cardio and focus in every save).
+    round in every save. Strength and cardio go down: numleveldowns for cardio is 4 for each character in the 100% save
+    (and 0 in all of the owner's saves); focus has never gone down in a save.
+  * $0x98a91935: floor(value / 4) = the strength level in 93 of the 96 records of the 48 saves checked; the three
+    others are edits (the mega save's two at 12 for level 4, and Save Garage's own level edit before it wrote this).
 
 REFUSED (FeatureError, nothing written): levels_layout (a record, level or stat isn't where or what this module
   expects), out_of_range, bad_request, verify_failed.
@@ -52,6 +59,7 @@ NAME = {'lucia': 'Lucia', 'jason': 'Jason'}
 ATTRS = ('muscle', 'cardio', 'focus')
 LEVEL = {'muscle': '$0x2c4379f2', 'cardio': '$0x381bd0ae', 'focus': '$0xd3de8c6b'}
 POINTS = {'muscle': '$0x6d5fdcac', 'cardio': '$0xbbacaf36', 'focus': '$0x168792d9'}
+PROGRESS = '$0x98a91935'                             # strength progress in quarter levels (level = floor(value / 4))
 LEVEL_MAX = {'muscle': 4, 'cardio': 3, 'focus': 3}   # counted from 0: five strength levels, four of cardio and focus
 LABEL = {'muscle': 'Strength', 'cardio': 'Cardio', 'focus': 'Focus'}
 KEEP_COUNTS = ('cardio', 'focus')                    # currentlevel = numlevelups - numleveldowns
@@ -69,9 +77,13 @@ def _token(t, who, k):
 
 
 def _physique(t):
-    """{character: {attribute: {'level': (span, value), 'points': (span, value)}}}, or levels_layout."""
-    return {who: {a: {'level': _token(t, who, LEVEL[a]), 'points': _token(t, who, POINTS[a])} for a in ATTRS}
-            for who in RECORD}
+    """{character: {attribute: {'level': (span, value), 'points': (span, value)}}}, strength also with 'progress', or
+    levels_layout."""
+    out = {who: {a: {'level': _token(t, who, LEVEL[a]), 'points': _token(t, who, POINTS[a])} for a in ATTRS}
+           for who in RECORD}
+    for who in RECORD:
+        out[who]['muscle']['progress'] = _token(t, who, PROGRESS)
+    return out
 
 
 def _load(b):
@@ -101,6 +113,8 @@ def read(b):
             for a in ATTRS:
                 lv[a] = {'value': ph[who][a]['level'][1], 'stat': st.value('currentlevel', a, OWNER[who]),
                          'max': LEVEL_MAX[a]}
+            prog = ph[who]['muscle']['progress'][1]
+            lv['muscle'].update(progress=prog, progressConsistent=prog // 4 == lv['muscle']['value'])
         chars.append({'key': who, 'name': NAME[who], 'levels': lv})
     return {'feature': FEATURE, 'characters': chars, 'max': LEVEL_MAX, 'problem': problem, 'risk': 'experimental'}
 
@@ -139,12 +153,18 @@ def apply(b, choice):
                 edits.append((span, v))
                 if points:
                     edits.append((pspan, 0))
+            moved = False
+            if a == 'muscle':                             # progress outside the level: the level's start, 4 x level
+                prog_span, prog = ph[who][a]['progress']
+                if prog // 4 != v:
+                    edits.append((prog_span, 4 * v))
+                    moved = True
             st.set('currentlevel', a, v, label, owner=o)
             if a in KEEP_COUNTS:
                 ups, downs = st.value('numlevelups', a, o), st.value('numleveldowns', a, o)
                 if ups is not None and downs is not None and ups - downs != v:
                     st.set('numlevelups', a, v + downs, label, owner=o)
-            if now != v or stat_now != v:
+            if now != v or stat_now != v or moved:
                 log.append({'what': 'world', 'label': label, 'from': now + 1, 'to': v + 1})
     if not log:
         return b, []
@@ -161,5 +181,7 @@ def apply(b, choice):
     for ch in after['characters']:
         for a, v in want.get(ch['key'], {}).items():
             if ch['levels'][a]['value'] != v or ch['levels'][a]['stat'] != v:
+                raise fl.FeatureError('verify_failed')
+            if a == 'muscle' and not ch['levels'][a]['progressConsistent']:
                 raise fl.FeatureError('verify_failed')
     return out, log

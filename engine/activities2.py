@@ -43,17 +43,33 @@ UNIQUE RACES WON 1/30 (races; group sizes from guides)
               uniqueracescompleted are left alone (no prize table; uniqueracescompleted/story000 = 4 does not follow
               any other row).
 
-RACE CHALLENGE GOLD MEDALS 0/10 (racechallenges; gold encoding inferred)
+THE MEDAL SCALE (highestmedal, u8; shooting ranges and race challenges share it)
+  0 none, 1 passed (completed without a medal), 2 bronze, 3 silver, 4 gold. A course or challenge holds the best
+  medal won; the medal counters count cumulatively, so a course at 4 counts once each in bronze, silver and gold, and
+  its total medals are highestmedal - 1 (3 for gold).
+  evidence    the 100% save (VIC, a genuine playthrough on this line): all 42 shooting-range courses highestmedal 4,
+              with real best and recent scores, accuracy, hits, shots, bullseyes and times completed;
+              shootingrange{bronze,silver,gold}medals 42 each and totalmedals 126 = 42 x 3 (Griffin 54 = 18 x 3,
+              Rodgers 72 = 24 x 3, matching the Rodgers page's 'MEDALS 0 / 72'). Every other highestmedal row holds
+              0 or 1, in VIC and in all of the owner's saves; VIC's 125 at 1 are the missions passed and its one flown
+              drone route (highestmedal.-/air_drone). So gold is 4, not 3: Save Garage 1.36 and
+              earlier wrote 3 (silver) while counting gold. read() counts those rows as silver, and 'full' raises them
+              to 4 and the counters to their recount without counting them twice.
+
+RACE CHALLENGE GOLD MEDALS 0/10 (racechallenges; gold encoding inferred from the shared scale)
   item rows   highestmedal.<challenge> (u8) for 13 challenges: besttime (int64) on 10 of them, bestscore (u32) and
               highestjump (float) on 3 (hamletbackyardbmx, <5d16f293>, mudclubairtime). Cracked here:
               gellhornracewaydragstrip, hamletbackyardbmx, mountkalagadownhillmtb, mudclubdragstrip.
   counter     numgoldmedals.racechallenges (int32). percent totalprogressmade.racechallenges = pct(min(n, 10), 10).
-  evidence    never played in these saves. Text: 'Race Challenge Gold Medals', 'Earn gold in every racing challenge
-              except those at the Mud Club' (4 Mud Club challenges here, so 9 elsewhere: the checklist's 10 is 'any 10
-              of 13', so the counter counts all 13), medals Bronze/Silver/Gold.
-  writes      highestmedal = 3 (GOLD) where lower, counter += newly gold. Times and scores are left at 0.
+  evidence    never played in a game-written save (VIC's 13 rows at 3 with every time and score 0 are tool-written:
+              exactly what 1.36's 'full' wrote). Text: 'Race Challenge Gold Medals', 'Earn gold in every racing
+              challenge except those at the Mud Club' (4 Mud Club challenges here, so 9 elsewhere: the checklist's 10
+              is 'any 10 of 13', so the counter counts all 13), medals Bronze/Silver/Gold. Gold = 4 is the shooting
+              ranges' scale; the line stays 'inferred'.
+  writes      highestmedal = 4 (GOLD) where lower; the counter is raised to the number of challenges at gold (never
+              lowered, so a 1.36 save's 13 at silver become 13 at gold, counted once). Times and scores are left at 0.
 
-SHOOTING RANGE GOLD MEDALS 0/42 (shootingranges; gold encoding and unlock counters inferred)
+SHOOTING RANGE GOLD MEDALS 0/42 (shootingranges; verified against VIC's genuine completion)
   courses     griffin<3point|hook|loop>range x beginner/intermediate/advanced, griffin<compound|maze|villa>range x
               intermediate/advanced/master, rodgers<alien|copsandrobbers|hunting|market|saloon|undead>range x all
               four tiers = 18 + 24 = 42 (owner = range, qualifier = tier). Each: highestmedal (u8), bestscore,
@@ -63,9 +79,14 @@ SHOOTING RANGE GOLD MEDALS 0/42 (shootingranges; gold encoding and unlock counte
               per range/venue; shootingrangecoursesunlocked per venue ('RANGES UNLOCKED 0 / 6') and story000;
               shootingrangelocationsunlocked and shootingrangechallengesunlocked (story000).
   checklist   shootingrangegoldmedals/story000; percent totalprogressmade.shootingrangegoldmedals = pct(n, 42).
-  evidence    Three played courses with highestmedal=3 had three bronze, three silver and zero gold in the
-              venue and global counters. Read gold from the stored counter. Per-course gold encoding is unresolved.
-  writes      Preparation resolves medal codes per save and leaves one course for an in-game gold.
+  evidence    see THE MEDAL SCALE. In VIC every medal counter (92 rows) equals the recount below, and every unlock row
+              the writer sets holds the writer's value: all courses, ranges and venues unlocked, challengesunlocked
+              and uniquechallengescompleted 3 / 4 per range and 18 / 24 per venue, shootingrangecoursesunlocked 6 per
+              venue and 12, shootingrangelocationsunlocked 2, shootingrangechallengesunlocked 42; timescompleted 1 to 8.
+  writes      every course highestmedal = 4 and unlocked; timescompleted >= 1; every medal counter raised to its
+              recount (bronze/silver/gold = courses at >= 2/3/4, total = sum of highestmedal - 1), never lowered;
+              unlock counters raised to their full values (courses, ranges, venues). Scores, accuracy, hits, shots,
+              bullseyes and times are left at 0 (VIC has real ones: not written).
 
 POOL OPPONENTS DEFEATED 0/5 (pool; per-venue flag meaning inferred)
   rows        <68ea5b9f>.pool<venue> (bool) and gameswon.pool<venue> (int32) at 7 venues (delights, kowaachobee,
@@ -115,13 +136,16 @@ BRET'S TARGET DECKS 0/15 (bret; counter only)
 LEVELS AND RISK
   choice['level'][line] = 'full' (the default) writes the rows above; 'counter' writes only the line counter and
   its percentage (the mechanism the PS5 test of 25 Nov showed on screen and kept). 'full' on an inferred line, and
-  any level on bret, needs choice['unverified_ok'] = True, otherwise FeatureError('unverified').
+  any level on bret, needs choice['unverified_ok'] = True, otherwise FeatureError('unverified'). 'verified' lines
+  (video games, shooting ranges) write values seen in game-written saves. On a PS5 (27 and 30 Nov 2026) every line
+  showed on the 100% screen as written; gold on each shooting-range course hasn't been checked there.
   MIRRORS: incomplete challenge trackers whose score points at a changed row and equals its old value follow it
   (the rule of challenges.py and activities.py); none exist in the playthrough-A saves for these rows.
   Trophies, unlock rewards (tattoos, outfits, cheats) and cash prizes are granted by the game's own events and are
-  not given. Nothing has been loaded on a PS5.
+  not given.
 
-RISK: low for videogames; medium for the rest (counters are what the screen reads; per-item encodings inferred).
+RISK: low for videogames; medium for the rest (counters are what the screen reads; shooting ranges' rows are what a
+genuine completion holds, without its scores; the other per-item encodings are inferred).
 """
 import challenges
 import checklist
@@ -130,7 +154,8 @@ import featurelib as fl
 FEATURE = 'activities2'
 ST = 'story000'
 TP = 'totalprogressmade'
-GOLD = 3                                   # highestmedal: 0 none, 1 bronze, 2 silver, 3 gold (inferred, see docstring)
+MEDALS = ('none', 'passed', 'bronze', 'silver', 'gold')   # highestmedal 0..4 (THE MEDAL SCALE in the docstring)
+BRONZE, SILVER, GOLD = 2, 3, 4
 
 
 def H(x):
@@ -166,6 +191,11 @@ RANGES = (('griffin', '3point', ('beginner', 'intermediate', 'advanced')), ('gri
           ('rodgers', 'alien', RANGE_TIERS), ('rodgers', 'copsandrobbers', RANGE_TIERS), ('rodgers', 'hunting', RANGE_TIERS),
           ('rodgers', 'market', RANGE_TIERS), ('rodgers', 'saloon', RANGE_TIERS), ('rodgers', 'undead', RANGE_TIERS))
 VENUES = (('griffin', 'Griffin Shooting Range'), ('rodgers', 'Rodgers Ranch & Shooting Range'))
+# each range's name in the game text (textlabels.py); the undead range's is the text's Zombie Range, the one Rodgers name left
+RANGE_LABELS = {'3point': '3-Point Range', 'hook': 'Hook Range', 'loop': 'Loop Range', 'compound': 'Compound Range', 'maze': 'Maze Range',
+                'villa': 'Villa Range', 'alien': 'Alien Range', 'copsandrobbers': 'Cops & Robbers Range', 'hunting': 'Hunting Range',
+                'market': 'Market Range', 'saloon': 'Saloon Range', 'undead': 'Zombie Range'}
+MEDAL_BASES = (('shootingrangebronzemedals', BRONZE), ('shootingrangesilvermedals', SILVER), ('shootingrangegoldmedals', GOLD))
 TOTAL_MEDALS = 'shootingrangetotalmedals'
 
 POOL_VENUES = ('pooldelights', 'poolkowaachobee', 'poolrustyanchor', 'poolskeetersbar', 'poolthethirstywolf', 'poolzoticos', 0x02ee1e5a)
@@ -186,7 +216,7 @@ LINES = (
     ('videogames', 'VIDEO GAMES PLAYED', (B_GAMES_PLAYED, 0, ARCADE_ANY), ARCADE_ANY, 4, 'verified'),
     ('races', 'UNIQUE RACES WON', ('uniqueraceswon', 0, ST), 'uniqueraceswon', 30, 'inferred'),
     ('racechallenges', 'RACE CHALLENGE GOLD MEDALS', ('numgoldmedals', 'racechallenges', ST), 'racechallenges', 10, 'inferred'),
-    ('shootingranges', 'SHOOTING RANGE GOLD MEDALS', ('shootingrangegoldmedals', 0, ST), 'shootingrangegoldmedals', 42, 'inferred'),
+    ('shootingranges', 'SHOOTING RANGE GOLD MEDALS', ('shootingrangegoldmedals', 0, ST), 'shootingrangegoldmedals', 42, 'verified'),
     ('pool', 'POOL OPPONENTS DEFEATED', ('opponentsdefeated', 'pool', ST), 'pool', 5, 'inferred'),
     ('minigolf', 'MINI GOLF LOCATIONS PLAYED', ('golfcoursescompleted', 0, ST), 'golfcoursescompleted', 2, 'inferred'),
     ('drones', 'DRONE TIME TRIALS COMPLETED', ('droneracesroutescompleted', 0, ST), 'droneracesroutescompleted', 42, 'inferred'),
@@ -268,11 +298,25 @@ def _read_races(st):
             'groupsConsistent': not any(gap.values())}
 
 
+def _medal_name(m):
+    return MEDALS[m] if isinstance(m, int) and not isinstance(m, bool) and 0 <= m < len(MEDALS) else None
+
+
+def _medal_summary(medals):
+    """{'medals': {name: count}, 'belowGold': n} over a list of highestmedal values (None = no row)."""
+    names = {}
+    for m in medals:
+        k = _medal_name(m or 0) or 'other'
+        names[k] = names.get(k, 0) + 1
+    return {'medals': names, 'belowGold': sum(1 for m in medals if (m or 0) < GOLD)}
+
+
 def _read_racechallenges(st):
-    items = [{'id': _name(c), 'label': lab, 'medal': st.value('highestmedal', c),
+    items = [{'id': _name(c), 'label': lab, 'medal': st.value('highestmedal', c), 'medalName': _medal_name(st.value('highestmedal', c) or 0),
               'gold': (st.value('highestmedal', c) or 0) >= GOLD} for c, lab in RACE_CHALLENGES]
     n = sum(1 for x in items if x['gold'])
-    return {'items': items, 'done': n, 'itemsTotal': len(items), 'consistent': n == st.value('numgoldmedals', 'racechallenges')}
+    return dict(_medal_summary([x['medal'] for x in items]), items=items, done=n, itemsTotal=len(items),
+                consistent=n == st.value('numgoldmedals', 'racechallenges'))
 
 
 def _courses():
@@ -281,14 +325,47 @@ def _courses():
             yield venue, '%s%srange' % (venue, rng), tier
 
 
+def _medals_won(m):
+    """Medals a course at highestmedal m counts in the total: bronze, silver and gold are cumulative (m - 1, at most 3)."""
+    return max(0, min(m, GOLD) - 1)
+
+
+def _medal_counts(medals):
+    """{(base, qual, owner): count} recount of every medal counter from {(range_owner, tier): highestmedal}:
+    bronze / silver / gold = courses at >= 2 / 3 / 4, total = sum of highestmedal - 1 (VIC: 92 of 92 rows)."""
+    out = {}
+
+    def bump(k, v):
+        out[k] = out.get(k, 0) + v
+    for venue, rng, tier in _courses():
+        m = medals[(rng, tier)]
+        for base, need in MEDAL_BASES:
+            hit = 1 if m >= need else 0
+            for k in ((base, 0, rng), (base, tier, venue), (base, 0, venue), (base, 0, ST)):
+                bump(k, hit)
+        for k in ((TOTAL_MEDALS, 0, rng), (TOTAL_MEDALS, tier, venue), (TOTAL_MEDALS, 0, venue), (TOTAL_MEDALS, 0, ST)):
+            bump(k, _medals_won(m))
+    return out
+
+
+def course_id(rng, tier):
+    """A shooting-range course as choice['courses'] names it: '<range>/<tier>', e.g. 'rodgersalienrange/master'."""
+    return '%s/%s' % (rng, tier)
+
+
 def _read_shootingranges(st):
-    courses = [{'venue': v, 'range': r, 'tier': t, 'medal': st.value('highestmedal', t, r), 'unlocked': st.value('unlocked', t, r),
+    courses = [{'id': course_id(r, t), 'venue': v, 'range': r, 'rangeLabel': RANGE_LABELS.get(r[len(v):-len('range')]), 'tier': t,
+                'medal': st.value('highestmedal', t, r),
+                'medalName': _medal_name(st.value('highestmedal', t, r) or 0), 'unlocked': st.value('unlocked', t, r),
                 'bestScore': st.value('bestscore', t, r)} for v, r, t in _courses()]
-    gold = st.value('shootingrangegoldmedals', 0, ST)
-    return {'items': courses, 'done': gold, 'itemsTotal': len(courses),
-            'access': range_access(st),
-            'venues': [{'id': v, 'label': lab, 'medals': st.value(TOTAL_MEDALS, 0, v), 'rangesUnlocked': st.value('shootingrangecoursesunlocked', 0, v)}
-                       for v, lab in VENUES]}
+    medals = {(c['range'], c['tier']): c['medal'] or 0 for c in courses}
+    rec = _medal_counts(medals)
+    mism = sorted('%s.%s/%s' % k for k, v in rec.items() if st.value(*k) != v)
+    gold = sum(1 for c in courses if (c['medal'] or 0) >= GOLD)
+    return dict(_medal_summary([c['medal'] for c in courses]), items=courses, done=gold, itemsTotal=len(courses),
+                consistent=not mism, counterMismatches=mism[:20], access=range_access(st),
+                venues=[{'id': v, 'label': lab, 'medals': st.value(TOTAL_MEDALS, 0, v), 'rangesUnlocked': st.value('shootingrangecoursesunlocked', 0, v)}
+                        for v, lab in VENUES])
 
 
 def gold_recipe(st):
@@ -563,14 +640,17 @@ def read(b):
         r = READERS[key](st)
         lines.append(dict(r, key=key, label=label, counter=cnt, of=total, shown=None if cnt is None else min(cnt, total),
                           percent=pct, percentConsistent=None if cnt is None or pct is None else abs(fl.pct32(cnt, total) - pct) <= 2e-6,
-                          confidence=conf, levels=['counter'] if key in ('bret', 'shootingranges') else list(LEVELS),
+                          confidence=conf, levels=['counter'] if key == 'bret' else list(LEVELS),
                           done_line=bool(pct is not None and pct >= 100.0)))
     return {'feature': FEATURE, 'lines': lines, 'overall': st.value(*checklist.OVERALL),
             'possible': [x['key'] for x in lines if not x['done_line']], 'risk': 'medium',
             'notes': ['Video games: the started flags and the games-played counter (verified in every save).',
-                      'For races, race challenges, pool, mini golf and drones, '
+                      'Shooting ranges: highestmedal 0 none, 1 passed, 2 bronze, 3 silver, 4 gold, and the medal and unlock '
+                      "counters, as a genuinely completed save holds them; 'full' writes gold, the unlocks and the counters, "
+                      'not the scores. Courses at 3 (what 1.36 wrote as gold) read as silver and can be raised to gold.',
+                      'Races, race challenges, pool, mini golf and drones were never played in these saves: '
                       "the counters are what the 100% screen reads; 'full' also writes the per-item rows with inferred "
-                      "values (gold = 3, completed = 1) and needs unverified_ok.",
+                      "values (gold = 4 as on the shooting ranges, completed = 1) and needs unverified_ok.",
                       "Bret's target decks: only the counters; the deck progress is not in any save."]}
 
 
@@ -588,13 +668,6 @@ def _apply_videogames(ed, level):
         _, _, (b, q, o), _, total, _ = LINE['videogames']
         new = max(0, total - ed.get(b, q, o))
     return _counter(ed, 'videogames', new), new
-
-
-def _detail_total(ed, key, total):
-    _, label, (base, qual, owner), _, _, _ = LINE[key]
-    ed.put(base, qual, owner, total, label)
-    _percent(ed, key, total)
-    return total
 
 
 def _apply_races(ed, level):
@@ -617,7 +690,16 @@ def _apply_races(ed, level):
         for base, what in (('raceswon', 'races won'), ('racesplayed', 'races entered'), ('racescompleted', 'races completed'),
                            ('firstplacereached', 'first places')):
             ed.add(base, g, ST, k, '%s: %s' % (lab, what))
-    return _detail_total(ed, 'races', len(RACES)), new_rows
+    return _counter(ed, 'races', new_rows), new_rows
+
+
+def _raise_to(ed, base, qual, owner, target, label):
+    """Raise a counter to target, never lowering it; returns how much it moved."""
+    cur = ed.get(base, qual, owner)
+    if target > cur:
+        ed.put(base, qual, owner, target, label)
+        return target - cur
+    return 0
 
 
 def _apply_racechallenges(ed, level):
@@ -629,14 +711,70 @@ def _apply_racechallenges(ed, level):
         if ed.get('highestmedal', c) < GOLD:
             new += 1
             ed.put('highestmedal', c, ST, GOLD, 'Race challenge %s: gold medal' % (lab or _name(c)))
-    return _detail_total(ed, 'racechallenges', len(RACE_CHALLENGES)), new
+    if not new:
+        return ed.get('numgoldmedals', 'racechallenges'), 0
+    # the counter is the number of challenges at gold: raised to that recount, so rows an older version left at 3
+    # (silver) while counting them gold are not counted twice
+    _, lab, (b, q, o), _, _, _ = LINE['racechallenges']
+    _raise_to(ed, b, q, o, len(RACE_CHALLENGES), lab.capitalize())
+    cnt = ed.get(b, q, o)
+    _percent(ed, 'racechallenges', cnt)
+    return cnt, new
 
 
-def _apply_shootingranges(ed, level):
+def _apply_shootingranges(ed, level, only=None):
+    """only: the course ids to write (choice['courses']), or None for all 42. Every other course keeps its values; the
+    medal and unlock counters are recounted from all the courses and never lowered."""
     if level == 'counter':
         new = max(0, LINE['shootingranges'][4] - ed.get('shootingrangegoldmedals'))
         return _counter(ed, 'shootingranges', new), new
-    raise fl.FeatureError('unverified')  # Per-course gold encoding is unresolved in played saves.
+    before = {(r, t): ed.get('highestmedal', t, r) for _, r, t in _courses()}
+    after = dict(before)
+    for venue, rng, tier in _courses():
+        if only is not None and course_id(rng, tier) not in only:
+            continue
+        after[(rng, tier)] = max(before[(rng, tier)], GOLD)
+        if before[(rng, tier)] < GOLD:
+            ed.put('highestmedal', tier, rng, GOLD, '%s %s: gold medal' % (rng, tier))
+        if not ed.get('unlocked', tier, rng):
+            ed.put('unlocked', tier, rng, True, '%s %s: unlocked' % (rng, tier))
+        if ed.get('timescompleted', tier, rng) < 1:
+            ed.put('timescompleted', tier, rng, 1, '%s %s: times completed' % (rng, tier))
+    # every medal counter is raised to its recount and never lowered: a game-written save holds the recount already
+    # (so this adds what changed), and one an older version wrote with gold = 3 is not counted twice
+    r0, r1 = _medal_counts(before), _medal_counts(after)
+    gold_new = r1[('shootingrangegoldmedals', 0, ST)] - r0[('shootingrangegoldmedals', 0, ST)]
+    for k in sorted(r1, key=str):
+        if k == ('shootingrangegoldmedals', 0, ST):
+            continue
+        _raise_to(ed, k[0], k[1], k[2], r1[k], '%s %s' % (k[0], k[2] if not k[1] else '%s/%s' % (k[1], k[2])))
+    # unlocks, recounted from the courses (unlocked, completed once) and never lowered: a range or venue with an unlocked
+    # course is unlocked, challengesunlocked counts its unlocked courses and uniquechallengescompleted its completed ones,
+    # a venue's shootingrangecoursesunlocked its unlocked ranges (as a genuine completion holds them all: 3 or 4 a range,
+    # 18 and 24 a venue, 6 ranges each, 2 venues, 12 ranges and 42 courses in all)
+    unl, done = {}, {}
+    for venue, rng, tier in _courses():
+        u, c = bool(ed.get('unlocked', tier, rng)), ed.get('timescompleted', tier, rng) >= 1
+        for owner in (rng, venue):
+            unl[owner] = unl.get(owner, 0) + u
+            done[owner] = done.get(owner, 0) + c
+    for owner in unl:
+        if unl[owner] and not ed.get('unlocked', 0, owner):
+            ed.put('unlocked', 0, owner, True, owner + ': unlocked')
+        _raise_to(ed, 'challengesunlocked', 0, owner, unl[owner], '%s: challengesunlocked' % owner)
+        _raise_to(ed, 'uniquechallengescompleted', 0, owner, done[owner], '%s: uniquechallengescompleted' % owner)
+    ranges = {venue: sum(1 for v, r, _ in RANGES if v == venue and ed.get('unlocked', 0, '%s%srange' % (v, r))) for venue, _ in VENUES}
+    for venue, n in ranges.items():
+        _raise_to(ed, 'shootingrangecoursesunlocked', 0, venue, n, venue + ': ranges unlocked')
+    for base, n in (('shootingrangelocationsunlocked', sum(1 for v, _ in VENUES if ed.get('unlocked', 0, v))),
+                    ('shootingrangecoursesunlocked', sum(ranges.values())),
+                    ('shootingrangechallengesunlocked', sum(unl[v] for v, _ in VENUES))):
+        _raise_to(ed, base, 0, ST, n, 'Shooting ranges: ' + base)
+    _, lab, (b, q, o), _, _, _ = LINE['shootingranges']
+    _raise_to(ed, b, q, o, r1[(b, q, o)], lab.capitalize())
+    cnt = ed.get(b, q, o)
+    _percent(ed, 'shootingranges', cnt)
+    return cnt, gold_new
 
 
 def _apply_pool(ed, level):
@@ -673,9 +811,10 @@ def _apply_drones(ed, level):
     if level == 'counter':
         new = max(0, LINE['drones'][4] - ed.get('droneracesroutescompleted'))
         return _counter(ed, 'drones', new), new
-    new_routes = 0
+    new_routes = new_found = 0
     for v in DRONE_VENUES:
         if not ed.get('found', 0, v):
+            new_found += 1
             ed.put('found', 0, v, True, 'Top Fun Drones %s: unlocked' % v)
         k = 0
         for r in DRONE_ROUTES:
@@ -684,10 +823,10 @@ def _apply_drones(ed, level):
                 ed.put('completionstate', r, v, 1, 'Drone time trial %s %s: completed' % (v, r))
             if ed.get('attempts', r, v) < 1:
                 ed.put('attempts', r, v, 1, 'Drone time trial %s %s: attempts' % (v, r))
-        ed.put('routescompleted', 0, v, len(DRONE_ROUTES), 'Top Fun Drones %s: routes completed' % v)
+        ed.add('routescompleted', 0, v, k, 'Top Fun Drones %s: routes completed' % v)
         new_routes += k
-    ed.put('droneracesfound', 0, ST, len(DRONE_VENUES), 'Top Fun Drones unlocked')
-    return _detail_total(ed, 'drones', len(DRONE_VENUES) * len(DRONE_ROUTES)), new_routes
+    ed.add('droneracesfound', 0, ST, new_found, 'Top Fun Drones unlocked')
+    return _counter(ed, 'drones', new_routes), new_routes
 
 
 def _apply_bret(ed, level):
@@ -700,6 +839,7 @@ def _apply_bret(ed, level):
     return ed.get(B_DECKS, BRET), new
 
 
+COURSE_IDS = {course_id(r, t) for _, r, t in _courses()}
 WRITERS = {'videogames': _apply_videogames, 'races': _apply_races, 'racechallenges': _apply_racechallenges,
            'shootingranges': _apply_shootingranges, 'pool': _apply_pool, 'minigolf': _apply_minigolf, 'drones': _apply_drones,
            'bret': _apply_bret}
@@ -746,8 +886,11 @@ def finish(s, st, moved, log):
 
 # ---------------------------------------------------------------------------------------------- apply
 def apply(b, choice=None):
-    """choice: {'lines': 'all' | [line keys], 'level': 'full' | 'counter' | {line: level}, 'unverified_ok': False}
-    -> (new bytes, log). 'full' on an inferred line, and bret at any level, need unverified_ok."""
+    """choice: {'lines': 'all' | [line keys], 'level': 'full' | 'counter' | {line: level}, 'unverified_ok': False,
+    'courses': [course ids] (optional)} -> (new bytes, log). 'full' on an inferred line, and bret at any level, need
+    unverified_ok. 'courses' limits the shooting ranges' full write to those courses ('<range>/<tier>', as read() names
+    them; GitHub issue #37): each gets gold, its unlock and one completion, every other course keeps its values, and the
+    medal and unlock counters are recounted from all 42, never lowered."""
     choice = choice or {}
     want = choice.get('lines', 'all')
     keys = [x[0] for x in LINES] if want == 'all' else want
@@ -761,6 +904,12 @@ def apply(b, choice=None):
     if any(v not in LEVELS for v in levels.values()):
         raise fl.FeatureError('bad_request')
     levels['bret'] = 'counter' if 'bret' in levels else None
+    only = choice.get('courses')
+    if only is not None:
+        if not isinstance(only, list) or not all(isinstance(c, str) for c in only) or not set(only) <= COURSE_IDS \
+                or 'shootingranges' not in keys or levels['shootingranges'] != 'full':
+            raise fl.FeatureError('bad_request')
+        only = set(only)
     unverified = bool(choice.get('unverified_ok'))
     blocked = [k for k in keys if (LINE[k][5] == 'inferred' and levels[k] == 'full') or LINE[k][5] == 'counter_only']
     if blocked and not unverified:
@@ -770,10 +919,10 @@ def apply(b, choice=None):
     ed = Edit(st)
     log = []
     for k in keys:
-        value, new = WRITERS[k](ed, levels[k])
+        value, new = _apply_shootingranges(ed, levels[k], only) if k == 'shootingranges' else WRITERS[k](ed, levels[k])
         if new:
             log.append({'what': 'line', 'line': k, 'level': levels[k], 'added': new, 'counter': value, 'of': LINE[k][4],
                         'confidence': LINE[k][5]})
-    if not log and not ed.moved:
+    if not log:
         return b, []
     return finish(s, st, ed.moved, log)

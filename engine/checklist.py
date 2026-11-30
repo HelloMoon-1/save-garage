@@ -31,8 +31,10 @@ THE FORMULA AND ITS EVIDENCE
   * Not pinned by data: the 11 lines that are 0 in every save (Kenton, cards, WAiNK, flamingos, playlists, race
     challenges, shooting ranges, pool, mini golf, drones, Bret). Weight 1 each is what makes the total exactly 100.
   * Each line's percentage is float32(min(count, total) / total) * 100 (fl.pct32) for every line whose counter is
-    known (all 15 saves, 24 lines); optional tasks use count * 0.99 instead (14 of 15 saves to the last digit, one
-    float32 step off in the 15th), and story is computed from ScriptGameCompletion.
+    known (all 15 saves, 24 lines). Optional tasks count 0.99 a task in three float32 steps instead,
+    min(100, f32(f32(f32(count / 100) * 0.99) * 100)) (tasks.percent_for), which gives all 15 saves to the last digit;
+    float32(count * 0.99), used here until 1.37.0, is one float32 step off in A3 (57.419998). Story is computed from
+    ScriptGameCompletion, the same way.
 
 LIMITS
   * Which of the two unnamed percentages 66d7b9dd / 69ed6abb is COCAINE FLAMINGOS DESTROYED (x / 100) and which is
@@ -73,7 +75,8 @@ LINES = (
     _l('markedbills', 'soldcash', 'MARKED BILLS FENCED', S_STORY, 250000, 2, ('lifetimemoneyearned', 'soldcash', ST), 'a', 'fencing', unit='dollars'),
     _l('vaults', 'bankvaultrobbed', 'VAULTS HIT', S_STORY, 8, 2, ('robbedvaultsunique', 0, ST), 'a', 'robberies'),
     _l('vehiclesfenced', 'soldvehicles', 'VEHICLES FENCED', S_STORY, 200000, 2, ('lifetimemoneyearned', 'soldvehicles', ST), 'a', 'fencing', unit='dollars'),
-    _l('kenton', 'soldkentontreasures', 'KENTON SETS COMPLETED', S_EXPLORE, 5, 1),
+    _l('kenton', 'soldkentontreasures', 'KENTON SETS COMPLETED', S_EXPLORE, 5, 1, ('numcollected', 'collectiblesetscompleted', ST),
+       'c', 'collectibles2'),
     _l('cardsets', 'soldsportscards', 'COLLECTIBLE CARD SETS FOUND', S_EXPLORE, 15, 1, None, 'a', 'collectibles2'),
     _l('waink', 'wainklocations', 'WAiNK LOCATIONS SCANNED', S_EXPLORE, 100, 1),
     _l('underwater', 0x3c1ff692, 'UNDERWATER DISCOVERIES FOUND', S_EXPLORE, 33, 1),
@@ -99,14 +102,15 @@ LINES = (
 )
 BY_KEY = {ln['key']: ln for ln in LINES}
 WEIGHTS = {ln['key']: ln['weight'] for ln in LINES}
-OPTIONAL_FACTOR = fl.f32(0.99)        # optional tasks: percentage = count * 0.99 (see docstring)
 
 
 def percent_for(key, count):
-    """The cached percentage the game keeps for a line with the given counter value."""
+    """The cached percentage the game keeps for a line with the given counter value. Optional tasks: 0.99 a task, in
+    the game's three float32 steps (tasks.percent_for; research_scratch/megasave/notes/completion-checklist.md 1b.14)."""
     ln = BY_KEY[key]
     if key == 'optionaltasks':
-        return min(100.0, fl.f32(count * OPTIONAL_FACTOR))
+        import tasks                    # imported here: tasks imports this module
+        return tasks.percent_for(count)
     return fl.pct32(count, ln['of'])
 
 
@@ -144,7 +148,188 @@ def _counter(st, ln):
     return st.value(base, qual, owner)
 
 
-def read(b):
+# ---------------------------------------------------------------------------------------------- items agree
+# Each check reads one module part (as /api/completion names it) and the checklist line, and returns (agree, detail):
+# True when the items behind the line support it, False when they contradict it (a counter or percentage set without
+# the items, as third-party edits, the stats editor and Save Garage's counter-only level do), None when the part can't
+# tell. Every check holds in every game-written save of the owner's two playthroughs (the 20 research saves among
+# them) and after Save Garage's item edits; it is false in the owner's counter-only test edits (1,000 challenges) and
+# on the lines the 100% save and the mega save set without their items.
+def _part_readers():
+    import activities, activities2, challenges, collectibles2, compendium, fencing, gangs, hoops, robberies, savedit, tasks
+    import vehicles_compendium
+    return {'tasks': tasks.read, 'gangs': gangs.read, 'robberies': robberies.read, 'fencing': fencing.read,
+            'collectibles': collectibles2.read, 'activities': activities.read, 'activities2': activities2.read,
+            'hoops': hoops.read, 'challenges': challenges.read, 'vehicles': vehicles_compendium.read,
+            'compendium': compendium.read, 'stunts': lambda b: savedit.stunts(fl.Save(b).text(fl.STATS))}
+
+
+def _story(n, ln):
+    import tasks
+    exp = tasks.percent_for(n)
+    pct = ln['percent']
+    return None if pct is None else abs(exp - pct) <= 2e-6, {'storyRecords': n, 'percentFromRecords': exp}
+
+
+def _optional(p, ln):
+    # the game recounts sidetaskscompleted from the records when a task completes, so it may lag behind them (B7a:
+    # 0 for 1 record, 3 for 3 at B7as_b); a counter above the records is what an edit leaves
+    c = p['counter']
+    return None if c['value'] is None else c['value'] <= c['records'], {'counter': c['value'], 'records': c['records']}
+
+
+def _gangs(p, ln):
+    match = p['allGangs']['countersMatchLocations'] and all(g['countersMatchLocations'] for g in p['gangs'])
+    return p['sectionsInSync'] and match, {'locationsInStep': p['sectionsInSync'], 'countersMatchLocations': match,
+                                           'outOfStep': sum(1 for x in p['locations'] if not x['inSync'])}
+
+
+def _robbery(key):
+    def check(p, ln):
+        x = next(y for y in p['lines'] if y['key'] == key)
+        return x['itemsAgree'], {'counter': x['value'], 'typesMin': x['typesMin'], 'typesMax': x['typesMax'],
+                                 'locationsConsistent': x['locationsConsistent']}
+    return check
+
+
+def _fencing(key):
+    def check(p, ln):
+        x = next(y for y in p['lines'] if y['key'] == key)
+        return x['charactersConsistent'] and x['fencesConsistent'], {'byCharacter': x['charactersConsistent'],
+                                                                      'byFence': x['fencesConsistent']}
+    return check
+
+
+def _cat(p, key):
+    return next(c for c in p['categories'] if c['key'] == key)
+
+
+def _kenton(p, ln):
+    k = _cat(p, 'kenton')
+    # a set needs its items: the Ocio doubloons (10) are one set, each of the other five wrecks has 6 treasures
+    backed = (1 if k['doubloonPickupsOcio']['doubloons'] >= 10 else 0) + k['treasures']['found'] // 6
+    n = k['counter']
+    return None if n is None else n <= backed, {'counter': n, 'setsBackedByItems': backed}
+
+
+def _found_bound(line_key):
+    """Lines without a counter: at least the identified items found (up to the total), at most those plus every
+    found entry no category names."""
+    def check(p, ln):
+        found, v = p['lines'][line_key]['identifiedFound'], ln['value']
+        top = found + p['tables']['unidentifiedFound']
+        return None if v is None else min(found, ln['of']) <= v <= top, {'value': v, 'identifiedFound': found, 'atMost': top}
+    return check
+
+
+def _underwater(p, ln):
+    fam, v = _cat(p, 'underwater')['family146Found'], ln['value']
+    return None if v is None else v <= fam, {'value': v, 'scanFamilyFound': fam}     # each discovery is one of the 146
+
+
+def _meditation(p, ln):
+    c = p['meditation']['counters']
+    return c['consistent'], {'counter': c['unique'], 'spots': p['meditation']['done']}
+
+
+def _act(key):
+    def check(p, ln):
+        x = next(y for y in p['lines'] if y['key'] == key)
+        return x['consistent'], {'counter': x['counter'], 'items': x['done']}
+    return check
+
+
+def _bret(p, ln):
+    x = next(y for y in p['lines'] if y['key'] == 'bret')
+    decks, sold = x['done'], x['animalsSold']
+    return (None if decks is None or sold is None else decks * 3 <= sold), {'decks': decks, 'animalsSoldToBret': sold}
+
+
+def _hoops(p, ln):
+    c = p['counters']['scored']
+    return c['consistent'], {'counter': c['all'], 'scored': p['scored']}
+
+
+def _stunts(p, ln):
+    done = sum(g['done'] for g in p['groups'])
+    return p['uniqueTotal'] == done, {'counter': p['uniqueTotal'], 'completed': done}
+
+
+def _challenges(p, ln):
+    return (p['counter']['consistent'] and all(c['consistent'] for c in p['categories']),
+            {'counter': p['counter']['value'], 'records': p['done']})
+
+
+def _vehicles(p, ln):
+    return p['pagesConsistent'], {'pagesOutOfStep': [x['category'] for x in p['pages'] if not x['consistent']]}
+
+
+def _compendium(group, name):
+    def check(p, ln):
+        c = p['counters'][group]
+        return c['consistent'], {'counter': c[name], 'listedCounting': c['listedCounting'], 'listed': c['listed']}
+    return check
+
+
+# line key -> (part, check); a line not listed has no reader that can tell (cards, WAiNK, flamingos, playlists)
+ITEM_CHECKS = {
+    'story': ('story', _story), 'optionaltasks': ('tasks', _optional), 'gangs': ('gangs', _gangs),
+    'bankjobs': ('robberies', _robbery('bankjobs')), 'paydayloans': ('robberies', _robbery('paydayloans')),
+    'smashngrabs': ('robberies', _robbery('smashngrabs')), 'stickups': ('robberies', _robbery('stickups')),
+    'vaults': ('robberies', _robbery('vaults')),
+    'narcotics': ('fencing', _fencing('narcotics')), 'jewelry': ('fencing', _fencing('jewelry')),
+    'markedbills': ('fencing', _fencing('markedbills')), 'vehiclesfenced': ('fencing', _fencing('vehicles')),
+    'kenton': ('collectibles', _kenton), 'underwater': ('collectibles', _underwater),
+    'magazines': ('collectibles', _found_bound('magazines')), 'styles': ('collectibles', _found_bound('styles')),
+    'meditation': ('activities', _meditation),
+    'races': ('activities2', _act('races')), 'racechallenges': ('activities2', _act('racechallenges')),
+    'shootingranges': ('activities2', _act('shootingranges')), 'videogames': ('activities2', _act('videogames')),
+    'pool': ('activities2', _act('pool')), 'minigolf': ('activities2', _act('minigolf')),
+    'drones': ('activities2', _act('drones')), 'bret': ('activities2', _bret),
+    'hoops': ('hoops', _hoops), 'stunts': ('stunts', _stunts), 'challenges': ('challenges', _challenges),
+    'vehicles': ('vehicles', _vehicles), 'weapons': ('compendium', _compendium('weapons', 'standard')),
+    'animals': ('compendium', _compendium('animals', 'studied')),
+}
+
+
+def _items_agree(b, s, lines, parts):
+    """Add itemsAgree / itemsSource / itemsDetail to every line; -> summary. parts: module results already read
+    ({part: result or None}); the others are read here (a part that fails gives None)."""
+    import tasks
+    cache = dict(parts or {})
+    readers = None
+    for ln in lines:
+        spec = ITEM_CHECKS.get(ln['key'])
+        ln['itemsAgree'] = ln['itemsSource'] = ln['itemsDetail'] = None
+        if not spec:
+            continue
+        part, fn = spec
+        if part not in cache:
+            try:
+                if part == 'story':
+                    cache[part] = sum(1 for _, t in tasks.records(s) if t in (1, 3))
+                else:
+                    readers = readers or _part_readers()
+                    cache[part] = readers[part](b)
+            except Exception:                   # a part an early save can't show: the line just can't be told
+                cache[part] = None
+        if cache[part] is None:
+            continue
+        try:
+            agree, detail = fn(cache[part], ln)
+        except (KeyError, TypeError, IndexError, StopIteration):
+            continue
+        ln['itemsAgree'] = None if agree is None else bool(agree)
+        ln['itemsSource'] = 'tasks' if part == 'story' else part
+        ln['itemsDetail'] = detail
+    return {'agree': sum(1 for x in lines if x['itemsAgree'] is True),
+            'disagree': [x['key'] for x in lines if x['itemsAgree'] is False],
+            'unknown': [x['key'] for x in lines if x['itemsAgree'] is None]}
+
+
+def read(b, parts=None, items=True):
+    """The checklist, line by line. items: also check each line against the item data behind it (itemsAgree), reading
+    the module parts it needs or taking them from parts ({part: result}, as /api/completion builds them)."""
     s = fl.Save(b)
     st = fl.Stats(s.text(fl.STATS))
     lines = []
@@ -172,16 +357,21 @@ def read(b):
                       'done': bool(pct is not None and pct >= 100.0)})
     stored = st.value(*OVERALL)
     computed = overall(st)
-    return {'feature': FEATURE, 'lines': lines,
-            'overall': {'label': '100% COMPLETION', 'stored': stored, 'computed': computed,
-                        'consistent': stored is not None and abs(stored - computed) <= 2e-6},
-            'complete': sum(1 for x in lines if x['done']), 'of': len(lines),
-            'possible': [x['key'] for x in lines if x['grade'] == 'a' and not x['done']],
-            'risk': 'low',
-            'notes': ['The overall figure is a weighted sum of the cached line percentages (story 50%, optional tasks 6%, gangs 3%, '
-                      'robberies, fencing and vaults 2% each, the rest 1% each); the game recomputes it when it saves.',
-                      'Grades: a = a module completes it, b = possible but risky, c = not possible from the save, done = existing module.',
-                      'Two percentages (66d7b9dd, 69ed6abb) belong to COCAINE FLAMINGOS and UNIQUE PLAYLISTS; which is which is unknown.']}
+    out = {'feature': FEATURE, 'lines': lines,
+           'overall': {'label': '100% COMPLETION', 'stored': stored, 'computed': computed,
+                       'consistent': stored is not None and abs(stored - computed) <= 2e-6},
+           'complete': sum(1 for x in lines if x['done']), 'of': len(lines),
+           'possible': [x['key'] for x in lines if x['grade'] == 'a' and not x['done']],
+           'risk': 'low',
+           'notes': ['The overall figure is a weighted sum of the cached line percentages (story 50%, optional tasks 6%, gangs 3%, '
+                     'robberies, fencing and vaults 2% each, the rest 1% each); the game recomputes it when it saves.',
+                     'Grades: a = a module completes it, b = possible but risky, c = not possible from the save, done = existing module.',
+                     'Two percentages (66d7b9dd, 69ed6abb) belong to COCAINE FLAMINGOS and UNIQUE PLAYLISTS; which is which is unknown.',
+                     'itemsAgree: whether the item data behind a line (records, map flags, per-item rows, lists) supports its '
+                     'counter or percentage; false means the line was set without them, null that no reader can tell.']}
+    if items:
+        out['items'] = _items_agree(b, s, lines, parts)
+    return out
 
 
 def apply(b, choice=None):

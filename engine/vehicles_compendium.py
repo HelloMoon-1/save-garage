@@ -30,7 +30,10 @@ THE COMPENDIUM KEY IS THE VEHICLE'S gameName (settled in round 16)
 
 THE PAGE COUNTERS (settled; 4 more in round 16)
   The compendium has 44 page counters studied.<page> (CARS 9, SERVICE 6, STANDOUT 25 category pages, plus BIKES,
-  WATERCRAFT, AIRCRAFT); with the equipment counter their sum is studied.vehicles + the type-6 tools in every save.
+  WATERCRAFT, AIRCRAFT). With the equipment counter their sum is studied.vehicles + the type-6 tools in the 20 saves of
+  the first two playthroughs, but not in the 100% save (562 for 558 + 1), the mega save (560) or the owner's newest
+  playthrough (29 for 24 + 1, studied.<0c2adc23> 2 among them, which is not a vehicle page), so it is not a check: read()
+  reports the sum (pageSum) and checks each page instead.
   A vehicle site's category list (GTA.ZONE, via the SaveRift data file) with the game's display names and the gameNames
   gives, for each save, how many listed vehicles fall in each category. For 18 categories that count equals a page
   counter in all 14 game-written saves of both playthroughs (A0..A6b, B7as_a..B7b), value by value:
@@ -202,7 +205,9 @@ def read(b):
             'min': {'adds': len(take), 'reaches': (base or 0) + len(take), 'short': need - len(take),
                     'likelyKeys': sum(1 for m in take if m in LIKELY),
                     'byPage': {p['category']: p['minAdds'] for p in pages if p['minAdds']}},
-            'pageSumConsistent': sum(allpages.values()) == (st.value(STUDIED, C_VEHICLES) or 0) + tools,
+            'pageSum': {'pages': sum(allpages.values()), 'vehicles': st.value(STUDIED, C_VEHICLES), 'tools': tools,
+                        'excess': sum(allpages.values()) - (st.value(STUDIED, C_VEHICLES) or 0) - tools},
+            'pagesConsistent': all(p['consistent'] for p in pages),
             'possible': pool, 'risk': 'medium',
             'notes': ['Adds base models from twelve pages whose page counters match the saves exactly, with their page counters, so '
                       "'COUPES 13 / 18' and the other pages stay right. Boats, aircraft, bikes and sedans are included since round 16.",

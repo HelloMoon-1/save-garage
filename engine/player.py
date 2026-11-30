@@ -1,6 +1,6 @@
 # Save Garage - Copyright (C) 2026 NotHGM - GNU GPL v3 with the additional terms in NOTICE; see LICENSE.
-"""Lucia's and Jason's attributes, criminal profile and relationship, and a vest for a character who wears no armour
-(Save Garage feature module, shown on the World tab).
+"""Lucia's and Jason's attributes, criminal profile and relationship, and full armour for the vest of a character who has
+none (Save Garage feature module, shown on the World tab).
 
 WHAT IT CHANGES (each value is replaced in place after its old token is checked; everything else stays as written)
   PlayerCharacter section 22a87829: attributeSet $0xdad204f6 holds one entry per character, found by its Name
@@ -10,7 +10,9 @@ WHAT IT CHANGES (each value is replaced in place after its old token is checked;
   and relationshipLocked $0x5a51aa09.
   PlayerAppearance section 9653b39d: PlayerSavedOutfits $0x32fe6867 holds one entry per character, found by its $key
   (joaat 'player_lucia' or 'player_jason'; Jason's comes first in every save), with ArmourParts $0x5e8a4ee1 (6 parts
-  of fArmour $0x45b925e3, fMaxArmour $0x9f8e2fa0 and $0x8034969a) and bCachedArmourValues $0x65be54f8.
+  of fArmour $0x45b925e3, fMaxArmour $0x9f8e2fa0 and $0x8034969a) and bCachedArmourValues $0x65be54f8. Only read: the
+  entry's ActiveOutfitSlot $0x6a7e136d and SavedOutfits $0x05d6ce7c (the record of that slot lists the outfit's
+  IncludedKits $0xfb5bb20d by KitName $0x65121749), and each character's vest row and its EquippedFlags in Inventory.
 
   * Special meter: attribute slot 24 raised to 100. Raise only.
   * Skills: attribute slots 9, 10, 13, 14, 15, 19, 20 and 35 raised to a chosen value up to 99. Raise only.
@@ -18,31 +20,39 @@ WHAT IT CHANGES (each value is replaced in place after its old token is checked;
   * Relationship: write a 0–100 score and its estimated level together while both story switches are off.
     The stored script bounds are retained as metadata.
   * Vest: for a character whose six armour parts are all 0/0 and who owns the vest garment, part 1 becomes 150/150
-    and bCachedArmourValues true. A character who already wears armour is left as is (Fill armour tops it up).
+    and bCachedArmourValues true: the armour the game keeps for the vest. The vest isn't put on (its EquippedFlags and
+    the outfit stay as they are), and the game shows armour only while the vest is worn, so the player puts it on at a
+    wardrobe in the game. A vest with armour already, worn or not, is left as is (Fill armour tops it up).
 
 EVIDENCE FROM THE SAVES (15 game-written saves, 30 character states)
   * attributes has 37 ints in every save. Slots 9, 10, 13, 15, 19, 20 and 35 are 50 in every state and slot 14 is 40
     (60 once): no game-written state has more than 60 in any of them. Slot 24 is 50 or 100 (100 twice). Slots 17 and
-    23 rise and fall between saves like running meters, 0-3 are core values and 30-33 repeat them; those are never
-    changed here. The names come from other editors (GarlicSaves, from a NinjaSaves before/after): skills, and the
-    special ability meter for slot 24. GarlicSaves writes 99 to the skills and reports it tested in the game. The
-    game's own names for the slots aren't known.
+    23 rise and fall between saves like running meters, 0-3 are the capacity bars (growth.py) and 30-33 repeat them;
+    those are never changed here, and are read-only in the Save data browser. The names come from other editors
+    (GarlicSaves, from a NinjaSaves before/after): skills, and the special ability meter for slot 24. GarlicSaves
+    writes 99 to the skills and reports it tested in the game. The game's own names for the slots aren't known.
   * The criminal profile runs from -100 (Lucia late in one playthrough) to +0.25; a new playthrough starts Lucia at
     exactly -25. The game's text calls it the criminal profile, a temperament with the profiles Professional,
     Hardened, Violent, Psycho and Irredeemable, shown in the Jason & Lucia menu. Which value gives which profile isn't
     known.
   * The relationship is 52 to 100. relationshipScriptCap is 69 (lower cap 22) early in each playthrough and 100 (0)
     later; relationshipLocked turns true later in the story; relationshipDisabled is always false.
-  * Armour: part 1 is the vest, with a maximum of 150 whenever armour is worn; the other parts are always 0/0 and
-    $0x8034969a always false. bCachedArmourValues is true in exactly the 12 armoured states and false in all 18 bare
-    ones. The vest is a wardrobe item: garment_s01_armortorsomilitary_fr1_000_001 in Lucia's inventory (InventoryId
-    0xC0000002), ..._mr1_... in Jason's (0xC0000003), in every save of the first playthrough and none of the second.
+  * Armour: part 1 is the vest's, with a maximum of 150 whenever it has armour; the other parts are always 0/0 and
+    $0x8034969a always false, and bCachedArmourValues is true exactly when part 1 has armour. The vest is a wardrobe
+    item: garment_s01_armortorsomilitary_fr1_000_001 in Lucia's inventory (InventoryId 0xC0000002), ..._mr1_... in
+    Jason's (0xC0000003), in every save of the first playthrough and none of the second; vests kept in the locker are
+    the same garment at slotid_locker_armor_01 to 03. The game records a worn vest twice: EquippedFlags true on the
+    vest's row at slotid_wardrobe_armor_torso, and the vest among the IncludedKits of the outfit the character has on.
+    Part 1 is the armour the game keeps for the vest, also while the vest is off, and the game shows it only while the
+    vest is worn (on a PS5, 30 Nov 2026: 150 of 150 kept, the vest off, no armour shown). In 34 distinct saves (68
+    character states) the two marks always agree: worn 3, armour kept with the vest off 27, bare 38.
 
 REFUSED (FeatureError, nothing written): attributes_layout (not exactly one attribute set per character, or not 37
-  ints), relationship_locked, relationship_disabled, no_vest (no vest garment to put on), out_of_range, bad_value,
+  ints), relationship_locked, relationship_disabled, no_vest (no vest garment for the armour), out_of_range, bad_value,
   bad_request, layout_changed, verify_failed.
 
-RISK: the special meter caution; skills, criminal profile, relationship and vest experimental. None tested on a PS5 yet.
+RISK: the special meter caution; skills, criminal profile and relationship experimental, none tested on a PS5 yet. The vest
+tested on a PS5 after title update 930.087.001 (30 Nov 2026): with the vest put on at a wardrobe, the armour showed.
 """
 import json
 import math
@@ -59,6 +69,8 @@ K_REL, K_REL_CAP, K_REL_LOW, K_REL_LEVEL = '$0xab1347a3', '$0x41319109', '$0xe32
 K_REL_OFF, K_REL_LOCKED = '$0xa166f47a', '$0x5a51aa09'
 K_OUTFITS, K_PARTS, K_ARMOUR, K_MAX, K_PART_FLAG, K_CACHED = ('$0x32fe6867', '$0x5e8a4ee1', '$0x45b925e3', '$0x9f8e2fa0',
                                                               '$0x8034969a', '$0x65be54f8')
+# ActiveOutfitSlot, SavedOutfits, IncludedKits and KitName: the kits of the outfit a character has on
+K_ACTIVE, K_SAVED, K_KITS, K_KIT = '$0x6a7e136d', '$0x05d6ce7c', '$0xfb5bb20d', '$0x65121749'
 K_INVENTORIES, K_INVENTORY_ID, K_WARDROBE = '$0x789bdd41', '$0x3e226822', money.K_SUBLISTS[2]
 CHARACTERS = (('lucia', 'Lucia'), ('jason', 'Jason'))
 NAME = dict(CHARACTERS)
@@ -67,12 +79,16 @@ OUTFIT_KEY = {'lucia': fl.joaat('player_lucia'), 'jason': fl.joaat('player_jason
 INVENTORY_ID = {'lucia': 0xc0000002, 'jason': 0xc0000003}
 VEST = {'lucia': fl.joaat('garment_s01_armortorsomilitary_fr1_000_001'),
         'jason': fl.joaat('garment_s01_armortorsomilitary_mr1_000_001')}
+VEST_SLOT = fl.joaat('slotid_wardrobe_armor_torso')             # the vest's wardrobe row (a locker's vests are elsewhere)
 N_ATTRS = 37
 METER_SLOT, METER_FULL = 24, 100
 SKILL_SLOTS = (9, 10, 13, 14, 15, 19, 20, 35)
 SKILL_MIN, SKILL_MAX = 1, 99
 SKILL_CHOICES = (60, 99)         # the most the game wrote in any save checked; what GarlicSaves writes
-NEVER = (0, 1, 2, 3, 17, 23, 30, 31, 32, 33)                   # core values and the two running meters
+# never changed here, and read-only in the Save data browser: the four capacity bars, kept twice (growth.py sets them on
+# the World tab, with their two stats rows), and the two running meters, which the game rewrites as it plays
+CAPACITY_SLOTS, METER_SLOTS = (0, 1, 2, 3, 30, 31, 32, 33), (17, 23)
+NEVER = CAPACITY_SLOTS + METER_SLOTS
 PROFILE_MIN, PROFILE_MAX, PROFILE_NEW_GAME = -100.0, 0.25, -25.0
 N_PARTS, VEST_PART, VEST_ARMOUR = 6, 1, 150.0
 KEYS = ('lucia', 'jason', 'relationship')                      # the World tab's edits handled here
@@ -84,6 +100,8 @@ STORY_LIMIT = 'set by the story to limit the relationship'
 # endpoint for the fourth tier. These are editor estimates, not game constants.
 REL_LEVEL_STARTS = (0, 20, 47, 91)
 REL_MAX = 100
+CAPACITY_SET = 'use the World tab'                              # ... and the attributes' capacity bars and running meters
+METER_RUNNING = 'the game updates this as you play'
 REL_LOCKED = 'the story has locked the relationship at this point'
 REL_OFF = 'the story has switched the relationship off at this point'
 
@@ -181,8 +199,26 @@ def _rel_problem(r):
     return 'relationship_disabled' if r['disabled'] else 'relationship_locked' if r['locked'] else None
 
 
+def _in_outfit(t, m, vest):
+    """Whether the vest is among the IncludedKits of the outfit a character has on (the SavedOutfits record whose $key is
+    its ActiveOutfitSlot), or None when that outfit can't be read."""
+    try:
+        if K_ACTIVE not in m or K_SAVED not in m:
+            return None
+        active = _hash_of(t, m[K_ACTIVE])
+        recs = [r for r in (_spans(t, rs) for rs, _ in fl.elements(t, m[K_SAVED][0]))
+                if '$key' in r and _hash_of(t, r['$key']) == active]
+        if active is None or len(recs) != 1 or K_KITS not in recs[0]:
+            return None
+        kits = [_spans(t, ks) for ks, _ in fl.elements(t, recs[0][K_KITS][0])]
+        return any(K_KIT in k and _hash_of(t, k[K_KIT]) == vest for k in kits)
+    except fl.FeatureError:
+        return None
+
+
 def _outfits(t):
-    """{character: {'parts': [spans of each armour part], 'cached': span of bCachedArmourValues}}, or layout_changed."""
+    """{character: {'parts': [spans of each armour part], 'cached': span of bCachedArmourValues, 'inOutfit': whether its
+    vest is in the outfit it has on (None: can't tell)}}, or layout_changed."""
     s, _ = fl.walk(t, fl.CODE, fl.key(LOOKS), K_OUTFITS)
     if t[s] != ord('['):
         raise fl.FeatureError('layout_changed')
@@ -205,12 +241,15 @@ def _outfits(t):
             if set(pm) != {K_ARMOUR, K_MAX, K_PART_FLAG}:
                 raise fl.FeatureError('layout_changed')
             parts.append(pm)
-        out[who] = {'parts': parts, 'cached': m[K_CACHED]}
+        out[who] = {'parts': parts, 'cached': m[K_CACHED], 'inOutfit': _in_outfit(t, m, VEST[who])}
     return out
 
 
-def _vest_state(t, o, owns):
-    """('can_add' | 'worn' | 'no_vest' | 'unknown', armour now, its maximum) for one character's saved outfit."""
+def _vest_state(t, o, owns, on):
+    """('worn' | 'stored' | 'can_add' | 'no_vest' | 'unknown', armour, its maximum) for one character: o is its saved
+    outfit (_outfits), owns and on what _vests() says of its vest. The vest is worn when both marks the game sets for a
+    worn vest are there: its wardrobe row equipped (on) and the vest in the outfit the character has on. The armour is
+    the game's own record for the vest, kept while the vest is off too ('stored'), and shown only while it is worn."""
     if not o or len(o['parts']) != N_PARTS:
         return 'unknown', None, None
     vals = []
@@ -221,25 +260,34 @@ def _vest_state(t, o, owns):
         vals.append((float(a), float(mx), flag == b'true'))
     cached = t[slice(*o['cached'])]
     armour, top = sum(v[0] for v in vals), sum(v[1] for v in vals)
-    if cached not in (b'true', b'false'):
-        return 'unknown', armour, top
-    if any(v[0] or v[1] for v in vals):
-        return 'worn', armour, top
+    if cached not in (b'true', b'false') or on is None or o['inOutfit'] is None or on != o['inOutfit']:
+        return 'unknown', armour, top                     # half a worn vest, or one that can't be read: no save has shown it
+    kept = any(v[0] or v[1] for v in vals)
+    if on:
+        return ('worn' if kept else 'unknown'), armour, top      # worn without an armour record: no save has shown it
+    if kept:
+        return 'stored', armour, top
     if cached == b'true' or any(v[2] for v in vals):      # bare but flagged: a state no save has shown
         return 'unknown', armour, top
     return ('can_add' if owns else 'no_vest'), armour, top
 
 
-def _owns_vest(inv_txt):
-    """{character: whether its wardrobe holds its vest garment}, by InventoryId."""
+def _vests(inv_txt):
+    """{character: (owns, on)} by InventoryId: whether its wardrobe list holds its vest garment (the wardrobe's row, or
+    one stored in the locker), and whether the vest's wardrobe row (at slotid_wardrobe_armor_torso) has EquippedFlags
+    true, None when that flag can't be read."""
     invs = json.loads(inv_txt)[fl.CODE][fl.key(money.SEC_INV)][K_INVENTORIES]
-    out = dict.fromkeys(INVENTORY_ID, False)
+    out = dict.fromkeys(INVENTORY_ID, (False, False))
     for inv in invs:
         iid = inv.get(K_INVENTORY_ID)
         who = next((w for w, i in INVENTORY_ID.items() if isinstance(iid, int) and iid & fl.M32 == i), None)
         if who:
-            items = money._data((inv.get(K_WARDROBE) or {}).get(money.K_ITEM))
-            out[who] = any(isinstance(x, int) and x & fl.M32 == VEST[who] for x in items)
+            w = inv.get(K_WARDROBE) or {}
+            items, slots, flags = (money._data(w.get(k)) for k in (money.K_ITEM, money.K_SLOT, money.K_FLAG))
+            vest = [i for i, x in enumerate(items) if isinstance(x, int) and x & fl.M32 == VEST[who]]
+            rows = [i for i in vest if i < len(slots) and isinstance(slots[i], int) and slots[i] & fl.M32 == VEST_SLOT]
+            known = all(i < len(flags) and isinstance(flags[i], bool) for i in rows)
+            out[who] = (bool(vest), any(flags[i] for i in rows) if known else None)
     return out
 
 
@@ -258,9 +306,9 @@ def read(b):
     except fl.FeatureError:
         outfits = {}
     try:
-        owns = _owns_vest(s.text(money.SEC_INV))
+        vests = _vests(s.text(money.SEC_INV))
     except (KeyError, ValueError, TypeError, IndexError, AttributeError):
-        owns = {}
+        vests = {}
     chars = []
     for who, name in CHARACTERS:
         c = {'key': who, 'name': name, 'meter': None, 'skills': None, 'profile': None, 'attributesProblem': set_problem}
@@ -275,8 +323,9 @@ def read(b):
                 c['profile'] = float(_profile(t, sets[who])[1])
             except fl.FeatureError:
                 pass
-        state, armour, top = _vest_state(lt, outfits.get(who), owns.get(who, False))
-        c['vest'] = {'state': state, 'armour': armour, 'max': top, 'owned': owns.get(who)}
+        owns, on = vests.get(who, (None, None))
+        state, armour, top = _vest_state(lt, outfits.get(who), bool(owns), on)
+        c['vest'] = {'state': state, 'armour': armour, 'max': top, 'owned': owns}
         chars.append(c)
     rel = {'problem': 'layout_changed'}
     if root is not None:
@@ -291,7 +340,7 @@ def read(b):
             'skillMax': SKILL_MAX, 'skillChoices': list(SKILL_CHOICES), 'profileMin': PROFILE_MIN,
             'profileMax': PROFILE_MAX, 'profileNewGame': PROFILE_NEW_GAME, 'vestArmour': VEST_ARMOUR,
             'risk': {'meter': 'caution', 'skills': 'experimental', 'profile': 'experimental', 'relationship': 'experimental',
-                     'vest': 'experimental'}}
+                     'vest': 'tested'}}
 
 
 # ---------------------------------------------------------------- apply
@@ -415,14 +464,14 @@ def apply(b, edit):
         log.extend(changes)
     if t != s.text(CHAR):
         s.set_text(CHAR, t)
-    vests = [who for who, _ in CHARACTERS if (edit.get(who) or {}).get('vest')]
-    if vests:
+    wanted = [who for who, _ in CHARACTERS if (edit.get(who) or {}).get('vest')]
+    if wanted:
         lt = s.text(LOOKS)
-        outfits, owns = _outfits(lt), _owns_vest(s.text(money.SEC_INV))
+        outfits, vests = _outfits(lt), _vests(s.text(money.SEC_INV))
         swaps = []
-        for who in vests:
-            state, _, _ = _vest_state(lt, outfits.get(who), owns[who])
-            if state == 'worn':                  # armour on already (a second run, too): nothing to do
+        for who in wanted:
+            state, _, _ = _vest_state(lt, outfits.get(who), *vests[who])
+            if state in ('worn', 'stored'):      # the vest has its armour already (a second run, too): nothing to do
                 continue
             if state != 'can_add':
                 raise fl.FeatureError('no_vest' if state == 'no_vest' else 'layout_changed')
@@ -456,9 +505,14 @@ def relationship_rule(txt, path):
 
 
 def attribute_rule(txt, path):
-    """One element of a character's attributes: the special meter up to 100 and the skills up to 99, as on the World tab."""
+    """One element of a character's attributes: the special meter up to 100 and the skills up to 99, as on the World tab;
+    the capacity bars (which the World tab sets in all four places together) and the running meters read-only."""
     if len(path) < 2 or path[-2] != '$data' or not isinstance(path[-1], int):
         return None
+    if path[-1] in CAPACITY_SLOTS:
+        return CAPACITY_SET
+    if path[-1] in METER_SLOTS:
+        return METER_RUNNING
     if path[-1] == METER_SLOT:
         return (0, METER_FULL)
     if path[-1] in SKILL_SLOTS:

@@ -65,16 +65,43 @@ EVIDENCE (game-written before -> after; the rules above hold in A0..A6c_as, B7as
   * Stick ups: A0 had holdupsrobbery 3 = convenience 2 + liquor 1, so both are stick-up types. In A0 -> A1 holdups went
     3 -> 7 (+4) while five candidates were newly fully hit (convenience +3, clothing +1, fast food +1); which one did
     not count (or whether a store looted without a hold-up counts: Globe Oil was fully hit with robbed = 0) is not
-    settled. This module counts the convenience (and, if asked, liquor) stores it marks.
+    settled. The clothing and fast food ones are the story's stick-up montage (Hamlet Thrift, Hank's Waffles: counted,
+    no FlagState entry), and in every save since holdupsrobbery = convenience + liquor + 1. This module counts the
+    convenience (and, if asked, liquor) stores it marks.
+  * The 100% save (VIC, see VAULTS) has five hit locations of types the table did not have, now listed read only:
+    Vice City Gun & Pawn 0x80280 and Pawn & Gun - Port Gellhorn 0x80200 (gun shops,
+    85209c63.ammunationrobberylocations 1), Asian Fusion and La Madre Cafeteria 0x80280 (delis,
+    delistorerobberylocations 2) and the kiosk Brodies Snack Bar - Waning Sands 0x80080: its
+    conveniencestorerobberylocations is 5 for 4 table stores fully hit, so the game counts a fully hit kiosk with the
+    convenience stores. Kiosks are still not among the line's 72 (about 80 kiosk locations exist by name), so the
+    module never marks one and its convenience line stays the 72 table stores.
+
+LINE CHECKS (read: lines[*].typesMin / typesMax / typesConsistent, locationsConsistent, itemsAgree)
+  * Each checklist line against its per-type counters: bankrobbery = the four bank types, paydayloanrobbery = payday,
+    smashngrabsrobbery = jewelry + pawn, robbedvaultsunique = the four banks' robbedvaultsunique; STICK UPS between
+    convenience + liquor + the smaller and convenience + liquor + the larger of clothing / fast food plus the types that
+    are 0 in every game-written save (delis, gun shops, electronics, bars, barbers, tattoo parlours, ATMs). All of them
+    hold in the owner's 25 distinct saves (game-written and Save Garage edits), the 20 research saves and the mega
+    save. The 100% save fails four (22 for 2, 7 for 2, 34 for 4, 50 for 8 to 11) and VAULTS HIT (8 for 5): its lines
+    were set without the locations behind them.
+  * locationsConsistent: the line's per-type counters against the flagged table locations (FlagState bit 0x80, 0x800
+    for vaults; kiosks with the convenience stores). A hit location of these types missing from the table would show
+    as a counter above its flags.
 
 LIMITS / UNCERTAIN
-  * Vaults: only 8 banks have a vault ('Some banks have vaults ... which can't be accessed yet'; vault jobs come as
-    tips from Yasmani). The save does not say which. The one vault hit so far is in a large bank (Lombank - Ocean
-    Beach); ShoreFront - Ocean Beach (large) had registers and safe taken and is still not fully hit, so it most likely
-    has one; the two small banks that were fully hit had none. The default marks the vault of all 12 'Large bank'
-    locations, so VAULTS HIT reads 12 and the screen should show 8 / 8 (it capped STANDARD ISSUE WEAPONS 54 at 50 / 50);
-    up to 4 of those vault bits are then on banks without a vault. Pass choice['vaults'] = [bank ids] once the map's
-    vault icons show the right 8.
+  * VAULTS: only 8 banks have a vault ('Some banks have vaults ... which can't be accessed yet'; vault jobs come as
+    tips from Yasmani). The save does not say which. Five are known from game-written saves: the 100% save's five
+    vault jobs, each 0x80800 (hit + vault, no fully-hit bit: a vault job alone does not complete the bank), on
+    Fleeca - Downtown, Fleeca - Tequesta, Fleeca - VCIA and both large Lombanks - Ocean Beach; one of the two
+    Lombanks is also playthrough A's fully completed vault bank, 0x80e80. Fleeca - Tequesta is a small bank, so size
+    does not decide it. ShoreFront - Ocean Beach (large) had registers and safe taken and is still not fully hit (A6b),
+    so it most likely has one. The default ('likely') marks the five and every other large bank, 13 in all, so VAULTS
+    HIT reads 13 and the screen should show 8 / 8 (it capped STANDARD ISSUE WEAPONS 54 at 50 / 50); 5 to 8 of those
+    vault bits are then on banks without a vault. 'known' marks only the five (5 / 8). Pass choice['vaults'] =
+    [bank ids] once the map's vault icons show the right 8.
+  * Flags: a vault on its own is written 0x80800, the value of the game's vault jobs. With BANK JOBS also chosen the
+    bank gets the fully-hit mark too, 0x80880 (the module's 0x80080 plus the vault; on a bank the player fully hit
+    already, 0x80680, it becomes 0x80e80, the value the game wrote for its fully completed vault bank).
   * Counters above the total: STICK UPS reads 74 (convenience only) and SMASH 'N' GRABS 35 after the default edit;
     the percentage rows cap at 100 and the screen is expected to cap the counter as it did for weapons.
   * FlagState grows by up to 136 entries (447 -> 555 in A6b with the defaults). The game's limit, if any, is unknown;
@@ -111,6 +138,31 @@ TYPES = {
     'liquor': ('liquorstorerobberylocations', 'holdupsrobbery', 'Liquor stores'),
 }
 BANK_TYPES = ('fleeca', 'lombank', 'shorefront', 'otherbank')
+# Types read but never written: no checklist line is known to count them (STICK UPS may count delis and gun shops,
+# see LINE CHECKS). A fully hit kiosk is counted on the convenience stores' counter (VIC: 5 = 4 stores + Brodies
+# Snack Bar), but there are about 80 kiosk locations, so kiosks are not among the line's 72 stores and are never marked.
+OTHER_TYPES = {
+    'deli': ('delistorerobberylocations', None, 'Delis'),
+    'ammunation': ('ammunationrobberylocations', None, 'Gun shops'),
+    'kiosk': ('conveniencestorerobberylocations', None, 'Kiosks'),
+}
+ALL_TYPES = dict(TYPES, **OTHER_TYPES)
+
+# checklist line -> (counter base, the per-type qualifiers it is the sum of)
+_BANK_QUALS = tuple(TYPES[t][0] for t in BANK_TYPES)
+LINE_SUMS = {
+    'bankjobs': (FULLYHIT, _BANK_QUALS),
+    'paydayloans': (FULLYHIT, (TYPES['payday'][0],)),
+    'smashngrabs': (FULLYHIT, (TYPES['jewelry'][0], TYPES['pawn'][0])),
+    'vaults': ('robbedvaultsunique', _BANK_QUALS),
+}
+# STICK UPS: convenience + liquor, one of the two shops the story's stick-up montage robs (Hamlet Thrift, clothing;
+# Hank's Waffles, fast food: both counted, neither has a FlagState entry), and possibly the types that are 0 in every
+# game-written save. So it is checked as a range.
+STICKUP_SURE = (TYPES['convenience'][0], TYPES['liquor'][0])
+STICKUP_ONE_OF = ('clothingstorerobberylocations', 'fastfoodjointrobberylocations')
+STICKUP_MAYBE = ('delistorerobberylocations', 'ammunationrobberylocations', 'electronicsstorerobberylocations',
+                 'barrobberylocations', 'barberrobberylocations', 'tattoorobberylocations', 'atmrobberylocations')
 
 # key: (label, total, counter (base, qualifier), percent qualifier or None, types, where it is shown)
 LINES = {
@@ -275,10 +327,24 @@ LOCATIONS = (
     (0x6f11c9d9, 'liquor', "Uncle Jack's Liquor - Port Gellhorn", 'liquor_tw10_05e_sg10601', ()),
     (0x75489175, 'liquor', "Uncle Jack's Liquor - Tequesta", 'liquor_ds_05_sg10896', ()),
     (0xd8d1e843, 'liquor', "Zak's Liquor", 'liquor_sn_05_sg11236', ()),
+    # hit in the 100% save (VIC) and missing before: read only (OTHER_TYPES); they explain its deli 2, gun shop 1 and
+    # convenience 5 counters
+    (0xb489bb73, 'ammunation', 'Vice City Gun & Pawn', 'ammunation_sn_45_sg11284', ()),
+    (0x685c3489, 'ammunation', 'Pawn & Gun - Port Gellhorn', 'ammunation_tw10_04b_sg8692', ()),
+    (0x9da91dea, 'deli', 'Asian Fusion', 'deli_tw10_03_sg10597', ()),
+    (0x155acc78, 'deli', 'La Madre Cafeteria', 'deli_sn_44_sg71492', ()),
+    (0x4694facc, 'kiosk', 'Brodies Snack Bar - Waning Sands', 'kiosk_nb_lel_02_sg97716', ()),
 )
 BY_ID = {x[0]: x for x in LOCATIONS}
+WRITABLE_IDS = {x[0]: x for x in LOCATIONS if x[1] in TYPES}
 BANK_IDS = tuple(x[0] for x in LOCATIONS if x[1] in BANK_TYPES)
 LARGE_BANKS = tuple(x[0] for x in LOCATIONS if x[1] in BANK_TYPES and 'large' in x[4])
+# Banks whose vault the game itself marked: the 100% save's five vault jobs (0x80800 each: hit + vault, not fully hit)
+# on Fleeca - Downtown, Fleeca - Tequesta (a small bank), Fleeca - VCIA and both large Lombanks - Ocean Beach (one of
+# them playthrough A's fully completed vault bank, 0x80e80). Three of the eight are still unknown.
+VAULT_BANKS = (0xf11a988d, 0x22c7ce5a, 0xb23735cd, 0x4e0ef11d, 0xe9f95df9)
+LIKELY_VAULTS = tuple(h for h in BANK_IDS if h in VAULT_BANKS or h in LARGE_BANKS)   # the default: 13 banks
+VAULT_SETS = {'likely': LIKELY_VAULTS, 'large': LIKELY_VAULTS, 'known': VAULT_BANKS}   # 'large': the old name
 
 
 # ---------------------------------------------------------------- FlagState (Discovery section)
@@ -323,6 +389,41 @@ def _line_state(st, key):
             'done': value is not None and value >= total, 'where': where}
 
 
+def _types_range(st, key):
+    """(min, max) the line counter may be, from its per-type counters; None when a counter is missing."""
+    if key in LINE_SUMS:
+        base, quals = LINE_SUMS[key]
+        vals = [st.value(base, q) for q in quals]
+        if None in vals:
+            return None
+        return sum(vals), sum(vals)
+    if key == 'stickups':
+        sure = [st.value(FULLYHIT, q) for q in STICKUP_SURE]
+        one = [st.value(FULLYHIT, q) for q in STICKUP_ONE_OF]
+        maybe = [st.value(FULLYHIT, q) for q in STICKUP_MAYBE]
+        if None in sure + one + maybe:
+            return None
+        return sum(sure) + min(one), sum(sure) + max(one) + sum(maybe)
+    return None                                             # the convenience line is a per-type counter itself
+
+
+def _line_checks(line, key, st, rows):
+    """Add typesMin/typesMax/typesConsistent (the line against its per-type counters), locationsConsistent (those
+    per-type counters against the flagged locations) and itemsAgree (both) to a line state."""
+    rng = _types_range(st, key)
+    v = line['value']
+    line['typesMin'], line['typesMax'] = (None, None) if rng is None else rng
+    line['typesConsistent'] = None if rng is None or v is None else rng[0] <= v <= rng[1]
+    if key == 'vaults':
+        checks = [rows[t]['vaultConsistent'] for t in BANK_TYPES]
+    else:
+        checks = [rows[t]['consistent'] for t in LINES[key][4] + (('liquor',) if key == 'stickups' else ())]
+    line['locationsConsistent'] = all(checks) if checks else None
+    known = [x for x in (line['typesConsistent'], line['locationsConsistent']) if x is not None]
+    line['itemsAgree'] = all(known) if known else None
+    return line
+
+
 def read(b):
     s = fl.Save(b)
     st = fl.Stats(s.text(fl.STATS))
@@ -334,34 +435,51 @@ def read(b):
                      'size': 'large' if 'large' in flags else 'small' if 'small' in flags else None,
                      'flags': None if f is None else '0x%x' % f[2], 'hit': bool(f and f[2] & HIT), 'fullyHit': bool(f and f[2] & FULL),
                      'registers': bool(f and f[2] & TILLS), 'safe': bool(f and f[2] & SAFE), 'vault': bool(f and f[2] & VAULT),
-                     'robberies': st.value('robbed', h)})
-    types = []
-    for typ, (q, line_q, label) in TYPES.items():
+                     'robberies': st.value('robbed', h), 'writable': typ in TYPES})
+    full_of = {t: sum(1 for x in locs if x['type'] == t and x['fullyHit']) for t in ALL_TYPES}
+    types, rows = [], {}
+    for typ, (q, line_q, label) in ALL_TYPES.items():
+        if typ == 'kiosk':
+            continue                                        # counted on the convenience stores' row
         mine = [x for x in locs if x['type'] == typ]
-        full = sum(1 for x in mine if x['fullyHit'])
+        full = full_of[typ]
         counter = st.value(FULLYHIT, q)
         row = {'type': typ, 'label': label, 'locations': len(mine), 'fullyHit': full, 'counter': counter,
-               'consistent': counter == full, 'lineCounter': line_q}
+               'consistent': counter == full, 'lineCounter': line_q, 'writable': typ in TYPES}
+        if typ == 'convenience':                            # the game counts a fully hit kiosk here too
+            kiosks = full_of['kiosk']
+            row.update({'kiosks': sum(1 for x in locs if x['type'] == 'kiosk'), 'kiosksFullyHit': kiosks,
+                        'consistent': counter == full + kiosks})
         if typ in BANK_TYPES:
             vb = sum(1 for x in mine if x['vault'])
             vc = st.value('robbedvaultsunique', q)
             row.update({'vaultsHit': vb, 'vaultCounter': vc, 'vaultConsistent': vc == vb})
         types.append(row)
+        rows[typ] = row
     hit_bits = sum(1 for _, _, v in fs.values() if v & HIT)
     all_counter = st.value(FULLYHIT, 0)
-    lines = [_line_state(st, k) for k in LINE_ORDER]
+    lines = [_line_checks(_line_state(st, k), k, st, rows) for k in LINE_ORDER]
+    agree = [x['itemsAgree'] for x in lines if x['itemsAgree'] is not None]
     return {'feature': FEATURE, 'lines': lines, 'types': types,
             'locationsHit': {'counter': all_counter, 'flagged': hit_bits,
                              'offset': None if all_counter is None else all_counter - hit_bits},
             'locations': locs, 'largeBanks': [fl.hexid(h) for h in LARGE_BANKS],
+            'vaultBanks': [fl.hexid(h) for h in VAULT_BANKS], 'likelyVaults': [fl.hexid(h) for h in LIKELY_VAULTS],
+            'itemsAgree': all(agree) if agree else None,
             'flagStateEntries': len(fs), 'overall': st.value(*checklist.OVERALL),
             'possible': [x['key'] for x in lines if not x['done']],
             'risk': 'medium',
             'notes': ['Marks robbery locations fully hit the way the game records it (Discovery FlagState bits 0x80000 and 0x80) '
                       'and moves the per-type and checklist counters, the 100% rows and the overall figure by the same amount.',
                       'No cash, loot, robbery count or CASH STOLEN is added; wanted level, heat and cooldowns are not touched.',
-                      'Only 8 banks have a vault and the save does not say which; by default the 12 large banks get their vault marked '
-                      '(VAULTS HIT then reads 12 and should show 8 / 8).',
+                      'Only 8 banks have a vault and the save does not say which. Five are known from game-written saves, one of '
+                      'them a small bank (Fleeca - Tequesta); by default those five and the other large banks get their vault '
+                      'marked, 13 in all (VAULTS HIT then reads 13 and should show 8 / 8). A vault alone is written as the game '
+                      'writes a vault job: hit and vault, not fully hit.',
+                      'Each line is checked against the sum of its per-type counters (itemsAgree); a line set on its own, '
+                      'without the locations behind it, reads false.',
+                      'Kiosks, delis and gun shops are read only: a kiosk counts on the convenience stores\' counter, but it is '
+                      'not one of the 72 stores.',
                       'STICK UPS and SMASH \'N\' GRABS end above their totals (74 / 50, 35 / 34); the percentages cap at 100.']}
 
 
@@ -373,25 +491,29 @@ def _ids(x, allowed, code):
     for v in x:
         h = fl.h(v if isinstance(v, int) else ('0x' + v if not str(v).lower().startswith('0x') else v))
         if h not in allowed:
-            raise fl.FeatureError(code)
+            raise fl.FeatureError('not_offered' if code == 'unknown_location' and h in BY_ID else code)
         out.append(h)
     return list(dict.fromkeys(out))
+
+
+def _vaults(v):
+    """Banks to mark vault hit for a choice['vaults'] value: a VAULT_SETS name or a list of bank ids."""
+    if isinstance(v, str):
+        if v not in VAULT_SETS:
+            raise fl.FeatureError('bad_request')
+        return list(VAULT_SETS[v])
+    return _ids(v, BANK_IDS, 'unknown_bank')
 
 
 def targets(choice):
     """(locations to mark fully hit, banks to mark vault hit) for a choice; see apply()."""
     choice = choice or {}
     if 'locations' in choice:
-        full = _ids(choice['locations'], BY_ID, 'unknown_location')
+        full = _ids(choice['locations'], WRITABLE_IDS, 'unknown_location')
         v = choice.get('vaults', 'none')
-        if v in (None, 'none'):
-            vault = []
-        elif v == 'large':
-            vault = list(LARGE_BANKS)
-        else:
-            vault = _ids(v, BANK_IDS, 'unknown_bank')
+        vault = [] if v in (None, 'none') else _vaults(v)
         return full, vault
-    vaults = choice.get('vaults', 'large')
+    vaults = choice.get('vaults', 'likely')
     lines = choice.get('lines', 'all')
     if lines == 'all':
         lines = list(LINE_ORDER)
@@ -408,12 +530,9 @@ def targets(choice):
     full = [x[0] for x in LOCATIONS if x[1] in types]
     vault = []
     if 'vaults' in lines:
-        if vaults == 'large':
-            vault = list(LARGE_BANKS)
-        elif vaults in (None, 'none'):
+        if vaults in (None, 'none'):
             raise fl.FeatureError('bad_request')            # the VAULTS HIT line was asked for with no vaults
-        else:
-            vault = _ids(vaults, BANK_IDS, 'unknown_bank')
+        vault = _vaults(vaults)
     return full, vault
 
 
@@ -421,9 +540,12 @@ def apply(b, choice=None):
     """choice (all optional):
          'lines':     'all' (default) or a list of 'bankjobs', 'paydayloans', 'smashngrabs', 'stickups', 'vaults', 'convenience';
          'stickups':  'convenience' (default) or 'convenience_liquor' (also mark the 13 liquor stores);
-         'vaults':    'large' (default: the 12 large banks), 'none', or a list of bank ids;
-         'locations': a list of location ids to mark fully hit instead of whole lines (vaults only if 'vaults' is given).
-       -> (new bytes, log). Unchanged bytes when everything chosen is already marked."""
+         'vaults':    'likely' (default: the five known vault banks and the other large banks, 13), 'known' (the five),
+                      'large' (the name 1.36 and earlier used, now the same as 'likely'), 'none', or a list of bank ids;
+         'locations': a list of location ids to mark fully hit instead of whole lines (vaults only if 'vaults' is given);
+                      kiosks, delis and gun shops are read only ('not_offered').
+       -> (new bytes, log). Unchanged bytes when everything chosen is already marked.
+    A vault on a bank not otherwise marked is written 0x80800 (hit + vault), the value of the game's own vault jobs."""
     full, vault = targets(choice)
     s = fl.Save(b)
     t = s.text(SEC_DISC)

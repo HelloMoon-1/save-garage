@@ -20,6 +20,26 @@ Changes made for Save Garage:
   waiting for the PS5 to connect again (1.31.1, pull request #14).
   On Windows, when psutil can't be loaded, the adapter's addresses come from PowerShell's `Get-NetIPAddress` instead
   (1.31.2, pull request #18).
+- `dt_source.py` (pull request #32): the `GFP5 file complete` line also names the file's path, so the app can check
+  each file the PS5 confirms against the upload's manifest.
+- `dt_backend.py` (pull request #33): `download()` takes an optional `reuse_save` hook, which the download worker passes
+  only when reusing an earlier download is asked for. For each save entry it may name a verified earlier download of
+  it, whose files are used instead of the console's; otherwise the console supplies the files.
+- `dt_source.py` (pull request #40, GitHub issue #43): a request the source has no answer for gets a `[compat]` line,
+  which the app lists in a send-back's details: its command, `sub` (the PS5's running number for its requests, which
+  each answer repeats) and size, without the payload or the PS5 user's ID. That is a control request it doesn't
+  support (answered with result 2, after which the source ends the control connection), a request on the data
+  connection it doesn't know (the connection ends), and a `0xB5` user registry request for a value it doesn't have
+  (it only knows the login ID, key `0x101`), with the key and type as well (answered with zeros). The answers are the
+  same as before.
+- `dt_download.py`, `dt_backend.py` and `dt_source.py` (1.37.0, GitHub issue #43): a PS5 that takes only accounts from
+  Japan (the "PS5 Digital Edition 日本語専用") asks the source for user registry key `0x8c0`, a 3-byte text, and finds
+  nothing to transfer (CE-120064-3) when the answer is empty. Once a download's saves have arrived, `dt_backend.py` asks
+  the PS5 for that key for each of its users, as a destination PS5 asks (`read_user_registry()` in `dt_download.py`),
+  and keeps the values it gives in `Transfer-Metadata/user-registry.json`. The source answers `0x8c0` with that user's
+  value from there, or from the file `DT_USER_REGISTRY` names. When the save's own download has no value for the user,
+  the app names the newest download from that PS5 that has one, since a save deleted from the PS5 can't be downloaded
+  again. Every other key gets the same answer as before, and so does `0x8c0` without a value.
 - Modules this app doesn't use (`dt_export_zip.py`, `dt_ftp_server.py`, `dt_save_editor.py`) and the `local_worker`
   and `ncdt_oracle` folders for jailbroken consoles are not included.
 

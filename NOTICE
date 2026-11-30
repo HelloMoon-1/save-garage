@@ -7,9 +7,12 @@ License version 3 (see LICENSE), together with the additional terms below. It co
 
 Save Garage includes work by others under the same licence: gta6-save-editor by CoreyLyu76, which Save Garage started
 from (the local service, the money editor and the GarlicSaves client), GarlicTransfer by earthonion (the PS5 Data
-Transfer code in vendor/poc and the GarlicSaves sign-in flow), and GTA-VI-61-CheatCodes-Unlocker (formerly
-GTA-VI-Early-Cheats) by EizoVoid (the cheat mapping in engine/cheatdata.py). See CREDITS.md. Their copyright stays
-with them.
+Transfer code in vendor/poc and the GarlicSaves sign-in flow), GTA-VI-61-CheatCodes-Unlocker (formerly
+GTA-VI-Early-Cheats) by EizoVoid (the cheat mapping in engine/cheatdata.py), and ViceHex by spk-c (parts of
+engine/platforms.py, adapted from its engine/victory_save.py). It also includes code ported from gta6-ps5-to-victory by
+Noamb15 under the MIT License (in engine/xboxsave.py, which carries that licence's notice, and the slot files of
+engine/platforms.py). The app links to xbox-cloud-save-downloader by ardax12 (MIT) but doesn't include it. See
+CREDITS.md. Their copyright stays with them.
 
 
 ARTWORK, IMAGES, FONTS AND ICONS (not covered by the GPL)

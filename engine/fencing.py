@@ -68,7 +68,7 @@ FENCES = {'brian': 'Brian', 'donnie': 'Donnie', 'dunk': 'Dunk', 'moses': 'Moses'
 # pay for any narcotics, jewelry and marked bills', 'Yasmani will buy stolen goods ... jewelry and marked bills').
 BUYERS = {
     'narcotics': ('tyrone', 'yasmani', 'dunk', 'brian', 'donnie'),
-    'jewelry': ('yasmani', 'dunk', 'brian', 'donnie'),
+    'jewelry': ('yasmani', 'dunk', 'brian', 'donnie', 'tyrone'),       # Tyrone: $120 in the 100% save's genuine sales
     'markedbills': ('yasmani', 'tyrone', 'brian', 'donnie'),
     'vehicles': ('randy', 'moses'),
 }

@@ -17,7 +17,9 @@ WHERE IT LIVES (three sections that agree in every one of the 20 saves)
     In all 20 saves every per-gang and allgangs counter equals the sum of its locations (1,000 checks).
   * Enterprises dee848ca Data[]: one record per location the game has registered (21 of the 44 in the 67.5% save,
     plus a record 932cc5e2 that is no stats owner), Id = the owner hash. Status bits: 0x10 discovered, 0x80 hit,
-    0x800 cleared (each equals the stats row in all 20 saves), 0x04 = tip received (TipId set); 0x400 is set only in
+    0x800 cleared (each equals the stats row in all 20 saves; the 100% save has one location cleared everywhere with
+    0x80 but no successful hit, so a cleared location's 0x80 is not checked against successfulhits), 0x04 = tip
+    received (TipId set); 0x400 is set only in
     the save right after a location was discovered or cleared. TasksUnlocked = discovered; Tasks[] {Id, Progress,
     IsResolved}; Visit/Engaged/Attacked/Robbed/Cooldown/Recovery/Restock timestamps. GangsData[15] {Id, IsKnown}:
     the 9 known gangs are the 9 on the GANGS page.
@@ -250,6 +252,14 @@ def _state(cleared, looted, discovered, tipped, registered):
     return 'not found yet'
 
 
+def hit_in_step(rec, hits, cleared):
+    """Whether an Enterprises record's hit bit (0x80) agrees with the location's successfulhits stat. They are equal in
+    every owner save; a location cleared in all three places may still have no successful hit counted (the 100% save's
+    PTT Abandoned Community Center: 0x8be, both Tasks resolved, 2 items, map 0x380, successfulhits 0), so only a hit
+    counted without the bit, or the bit on an uncleared location without a hit, is out of step."""
+    return rec['hit'] == bool(hits) or (rec['hit'] and rec['cleared'] and bool(cleared))
+
+
 def read(b):
     s = fl.Save(b)
     st = fl.Stats(s.text(fl.STATS))
@@ -297,7 +307,8 @@ def read(b):
                    'cleared': bool(status & ST_CLEARED), 'tip': bool(status & ST_TIP),
                    'tasks': {'resolved': sum(1 for t in tasks if t[K_TASK_RESOLVED]), 'of': len(tasks)}}
         sync = (rec is None and not (discovered or cleared or hits)) or (
-            rec is not None and rec['discovered'] == bool(discovered) and rec['cleared'] == bool(cleared) and rec['hit'] == bool(hits))
+            rec is not None and rec['discovered'] == bool(discovered) and rec['cleared'] == bool(cleared)
+            and hit_in_step(rec, hits, cleared))
         if f is not None:
             sync = sync and bool(f & FS_DISCOVERED) == bool(discovered) and bool(f & FS_CLEARED) == bool(cleared)
         in_sync = in_sync and sync

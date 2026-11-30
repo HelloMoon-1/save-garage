@@ -1,16 +1,17 @@
 # Save Garage - Copyright (C) 2026 CoreyLyu76 (gta6-save-editor) and NotHGM - GNU GPL v3; NotHGM's parts also carry
 # the additional terms in NOTICE. See LICENSE.
 """Save Garage local service. The web UI only talks to the /api endpoints here; see docs/API.md."""
+import json, os, sys, subprocess, threading, time, shutil, struct, zipfile, sqlite3, mimetypes, re, traceback, ipaddress, math, secrets, hashlib, queue, filecmp, tempfile
 from functools import lru_cache
-import json, os, sys, subprocess, threading, time, shutil, struct, zipfile, sqlite3, mimetypes, re, traceback, ipaddress, math, secrets, hashlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from contextlib import contextmanager, ExitStack
 from urllib.parse import urlsplit, parse_qs
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import tempfile, filecmp, queue
-import slotreuse
-import money, garlic, savedit, service_rank, updater
+import service_rank
+import money, garlic, savedit, updater, slotreuse
+
+MAX_RECOVERY = 32 * 1024 * 1024
 
 FROZEN = getattr(sys, 'frozen', False)
 # Desktop mode (packaged builds, or the portable launchers set SAVEGARAGE_DESKTOP=1): per-user data folder,
@@ -29,8 +30,7 @@ else:
 DATA = APP_SUPPORT / 'MoonSlot' if DESKTOP else ROOT / 'data'
 # GarlicTransfer (Electron) user-data folder, used to reuse a pairing it already made.
 GT_DIR = Path.home() / 'Library' / 'Application Support' / 'garlic-transfer' if MAC else Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
-VERSION = '1.36.11'
-MAX_RECOVERY = 32 * 1024 * 1024
+VERSION = '1.37.0'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -38,6 +38,21 @@ PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAV
 BIND = os.environ.get('SAVEGARAGE_HOST', '127.0.0.1')
 ALLOW_NETS = [ipaddress.ip_network(n.strip(), strict=False) for n in os.environ.get('SAVEGARAGE_ALLOW', '127.0.0.0/8').split(',') if n.strip()]
 OK_HOSTS = ['127.0.0.1', 'localhost'] + ([BIND] if BIND not in ('', '0.0.0.0', '127.0.0.1', 'localhost') else [])
+# The desktop apps start the engine on a random port with a session token in SAVEGARAGE_TOKEN. Every request must then
+# carry it: the app's own calls as the X-SaveGarage-Token header, the page as the cookie that GET /?sg_token=<token>
+# sets (in the app's window or in the default browser). Other users of this computer, and programs that weren't given
+# the token, get 403. Without SAVEGARAGE_TOKEN nothing changes.
+TOKEN = os.environ.get('SAVEGARAGE_TOKEN', '')
+if TOKEN and not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', TOKEN):
+    raise SystemExit('SAVEGARAGE_TOKEN must be 32 to 128 letters, digits, - or _')
+COOKIE = 'sg_session_%d' % PORT                 # one per port: a browser sends 127.0.0.1's cookies to every port
+# the desktop app that started this engine, "<platform>/<version>" (state.shell), else ''
+SHELL = os.environ.get('SAVEGARAGE_SHELL', '')
+SHELL = SHELL if re.fullmatch(r'[a-z][a-z-]{0,15}/[0-9][0-9.]{0,15}', SHELL) else ''
+# what a browser without the session cookie gets for a page: an old tab of a desktop app's session, or a copied address
+CLOSED_PAGE = ('<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Save Garage</title>'
+               '<body style="font:16px system-ui,sans-serif;background:#100f27;color:#f8f0e8;margin:3em">'
+               '<h1>This Save Garage page has closed</h1><p>Open Save Garage again from its app.</p></body>').encode('utf-8')
 GTA_TITLES = ['PPSA01547', 'PPSA38500', 'PPSA29660']   # GTA VI title IDs (regions); PPSA29660: GarlicSaves treats it as GTA VI too
 # the World tab's edits: world.py (time, health, armour), player.py (each character and the relationship), levels.py
 # (strength, cardio and focus), growth.py (the four capacity bars), fog.py (the map)
@@ -171,7 +186,8 @@ RESTART = threading.Event()                                 # set by /api/update
 SRV = {'s': None}
 
 STATE = {'console': None, 'paired': False, 'session': None, 'user': None, 'entryId': None, 'title': None, 'fileCount': 0,
-         'slots': [], 'skipped': [], 'users': [], 'readyToUpload': False, 'network': None}
+         'slots': [], 'skipped': [], 'users': [], 'readyToUpload': False, 'network': None, 'reuseSummary': None,
+         'platform': None}
 JOB = {'id': 0, 'kind': None, 'status': 'idle', 'stage': None, 'needPower': False, 'progress': None, 'error': None, 'hint': None, 'accounts': None,
        'wait': None, 'log': []}
 CHOICE = {'event': threading.Event(), 'owner': None}      # the PS5 account picked on the download page
@@ -199,6 +215,20 @@ def scrub(msg):
 def log(msg):
     with LOCK:
         JOB['log'].append({'t': round(time.time(), 1), 'm': scrub(msg)[:300]})
+        del JOB['log'][:-200]
+
+
+TRACE_PART = 2000           # the most the job log keeps of one part of a traceback: a frame, or the exception's text
+
+
+def log_traceback(e):
+    """The whole traceback of the exception that ended a job, as one entry of the job log, which the page shows under
+    "Show details" for bug reports: every frame, scrubbed as every entry is. Only a part longer than TRACE_PART is cut
+    (an exception's text can quote a whole value)."""
+    parts = [scrub(p) for p in traceback.format_exception(type(e), e, e.__traceback__)]
+    text = ''.join(p if len(p) <= TRACE_PART else p[:TRACE_PART] + '…\n' for p in parts).rstrip()
+    with LOCK:
+        JOB['log'].append({'t': round(time.time(), 1), 'm': text})
         del JOB['log'][:-200]
 
 
@@ -240,6 +270,22 @@ def prefix_path():
     return console_dir() / ('pairing-%s.bin' % c['firmware'])
 
 
+def account_registry(sess, user_id):
+    """The account registry values to send back with (lib/Transfer-Metadata/user-registry.json, issue #43): this
+    download's when they hold the PS5 user, else those of the newest download from this console that does. A save
+    deleted from the PS5 can't be downloaded again, but any later download, even one that found no GTA VI save, reads
+    them. None when no download has them."""
+    name = Path('lib', 'Transfer-Metadata', 'user-registry.json')
+    others = sorted((console_dir() / 'sessions').glob('*/' + name.as_posix()), reverse=True)
+    for path in [Path(sess) / name] + others:
+        try:
+            if json.loads(path.read_text('utf-8')).get(str(user_id).lower()):
+                return path
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
 def refresh_paired():
     c = STATE['console']
     if not c:
@@ -265,6 +311,7 @@ class Fail(Exception):
 
 
 # A decrypt or encrypt job GarlicSaves turned down (garlic.GarlicRefused) ends with these codes; an invalid request is 'internal'.
+# One it couldn't take, a 5xx (garlic.Unavailable), ends with garlic_unavailable.
 GARLIC_REFUSED = {'rate_limited': 'garlic_rate_limited', 'key_disabled': 'garlic_key_disabled'}
 
 
@@ -295,8 +342,10 @@ def start_job(kind, fn):
             failed('not_signed_in', '')
         except garlic.GarlicRefused as e:       # its text is the HTTP status and the wait, never GarlicSaves' words
             failed(GARLIC_REFUSED.get(e.reason, 'internal'), e)
+        except garlic.Unavailable as e:         # a 5xx: GarlicSaves (or Cloudflare in front of it) is down or overloaded
+            failed('garlic_unavailable', e)
         except Exception as e:
-            log(traceback.format_exc()[-600:])
+            log_traceback(e)
             with LOCK:
                 JOB.update(status='error', error={'code': 'internal', 'detail': scrub(repr(e))[:300]}, needPower=False, accounts=None)
         finally:
@@ -742,6 +791,10 @@ def inner_name(name):
     return 'memory.dat' if name == 'sdimg_sce_sdmemory' else name.replace('sdimg_SAVEDATA', '')
 
 
+def damaged(name, top):
+    return None if garlic.valid_decrypted_slot(top, name) else 'unreadable decrypted save'
+
+
 def skipped_slot(sess, name, why):
     """How the page lists a slot left out: its file, and its title when the copy's param.sfo can be read."""
     try:
@@ -862,7 +915,7 @@ def copy_to_user(sess, lib, entry_id, target):
                 log('resign %s: GarlicSaves is limiting requests, trying again in %d s' % (src.name, wait))
                 if pause(wait):
                     raise Fail('cancelled')
-            except garlic.GarlicRefused:
+            except (garlic.GarlicRefused, garlic.Unavailable):
                 raise
             except garlic.GarlicError as e:
                 raise Fail('resign_failed', '%s: %s' % (src.name, e))
@@ -988,6 +1041,7 @@ def read_slot(name, top, standalone=False):
         ammo = []
     return {'file': name, 'inner': inner, 'savedAt': saved_at, 'subtitle': sfo.get('SUBTITLE', ''), 'revision': sfo.get('SAVEDATA_REVISION', b'').hex() if isinstance(sfo.get('SAVEDATA_REVISION'), bytes) else '',
             'dir': str(top), 'account': sfo['_account'], 'items': info['items'], 'ledger': info['ledger'], 'ammo': ammo,
+            'size': len(data), 'sizeLimit': savedit.AUTOSAVE_MAX if name == savedit.AUTOSAVE_FILE else None,
             'modified': False, 'changes': [], 'applied': None}
 
 
@@ -1010,18 +1064,20 @@ def cached(key, fn):
     return CACHE[k]
 
 
-def completion_readers(b):
-    """(key, reader) for every part of the Completion tab."""
+def completion_readers(b, parts=None):
+    """(key, reader) for every part of the Completion tab. The checklist comes last: run in order with parts = the dict
+    the results go into, it checks each line against the other parts' items (itemsAgree) without reading them again."""
     import compendium, discovery, challenges, gyms, activities, checklist, tasks, gangs, robberies, fencing, activities2, hoops, vehicles_compendium
     import collectibles2 as collectibles
     import awards
     return [('stunts', lambda: savedit.stunts(savedit.section(b, money.SEC_STAT))), ('compendium', lambda: compendium.read(b)),
             ('discovery', lambda: discovery.read(b)), ('challenges', lambda: challenges.read(b)), ('gyms', lambda: gyms.read(b)),
-            ('activities', lambda: activities.read(b)), ('checklist', lambda: checklist.read(b)), ('tasks', lambda: tasks.read(b)),
+            ('activities', lambda: activities.read(b)), ('tasks', lambda: tasks.read(b)),
             ('gangs', lambda: gangs.read(b)), ('robberies', lambda: robberies.read(b)), ('fencing', lambda: fencing.read(b)),
             ('activities2', lambda: activities2.read(b)), ('hoops', lambda: hoops.read(b)), ('vehicles', lambda: vehicles_compendium.read(b)),
             ('collectibles', lambda: collectibles.read(b)), ('cheats', lambda: challenges.read_cheats(b)),
-            ('awards', lambda: awards.read(b))]
+            ('awards', lambda: awards.read(b)),
+            ('checklist', lambda: checklist.read(b, parts=parts))]
 
 
 def task_sources(slot):
@@ -1074,15 +1130,17 @@ def apply_slot_edits(slot, data, edits):
 
 
 def completion_preview(slot, body):
-    """The game's 100% checklist as it would be after these stat, gun and Completion edits (the guns add weapons to the
-    compendium, which the checklist counts). Nothing is written."""
+    """The game's 100% checklist as it would be after these stat, gun, item, garage and Completion edits (guns, items and
+    garage cars add to the compendium, which the checklist counts). Nothing is written."""
     import checklist
     c = body.get('completion') or {}
-    if not isinstance(c, dict) or not isinstance(body.get('stats') or [], list) or not isinstance(body.get('guns') or {}, dict):
-        raise ValueError('completion and guns must be objects and stats a list')
+    if not isinstance(c, dict) or not isinstance(body.get('stats') or [], list) or not isinstance(body.get('guns') or {}, dict) \
+            or not isinstance(body.get('items') or {}, dict) or not isinstance(body.get('garage') or {}, dict):
+        raise ValueError('completion, guns, items and garage must be objects and stats a list')
     edits = {'stats': body.get('stats') or [], 'completion': {k: c[k] for k in savedit.COMPLETION_KEYS if c.get(k)}}
-    if body.get('guns'):
-        edits['guns'] = body['guns']
+    for part in ('guns', 'items', 'garage'):
+        if body.get(part):
+            edits[part] = body[part]
     b = slot_bytes(slot)
     try:
         nb, _ = apply_slot_edits(slot, b, edits)
@@ -1093,18 +1151,19 @@ def completion_preview(slot, body):
                 apply_slot_edits(slot, b, {'completion': {k: v}})
             except Exception:
                 failed.append(k)
-        if edits.get('guns'):
-            try:
-                savedit.apply(b, {'guns': edits['guns']})
-            except Exception:
-                failed.append('guns')
+        for part in ('guns', 'items', 'garage'):
+            if edits.get(part):
+                try:
+                    savedit.apply(b, {part: edits[part]})
+                except Exception:
+                    failed.append(part)
         if edits['stats']:
             try:
                 savedit.apply(b, {'stats': edits['stats']})
             except Exception:
                 failed.append('stats')
         return {'ok': False, 'failed': failed, 'detail': repr(e)[:200]}
-    r = checklist.read(nb)
+    r = checklist.read(nb, items=False)
     return {'ok': True, 'overall': r['overall'],
             'lines': [{'key': l['key'], 'value': l.get('value'), 'of': l.get('of'), 'percent': l.get('percent'), 'done': l.get('done')} for l in r['lines']]}
 
@@ -1141,6 +1200,57 @@ def slot_guns(slot):
     return cached(('guns', slot['file']), build)
 
 
+def slot_consumables(slot):
+    """Each character's consumables and the most it carries (consumables.py), or None with the reason when the save
+    can't show them, for the Ammo tab."""
+    def build():
+        import consumables
+        try:
+            return consumables.read(slot_bytes(slot)), None
+        except Exception as e:                  # a save this can't read leaves the rest of the Ammo tab working
+            return None, repr(e)[:200]
+    return cached(('consumables', slot['file']), build)
+
+
+def slot_items(slot):
+    """What each character has of the item catalogue (items.py), for the Wardrobe and gear section, and the saved outfits
+    each can be given (outfits.py, its Saved outfits part: None with the reason in errors when this save can't show them)."""
+    def build():
+        import items
+        b = slot_bytes(slot)
+        out = items.read(b)
+        out['sizeLimit'] = slot.get('sizeLimit')
+        try:
+            import outfits
+            out['outfits'], out['errors'] = outfits.read(b), {}
+        except Exception as e:                  # a save this can't read leaves the rest of the section working
+            out['outfits'], out['errors'] = None, {'outfits': repr(e)[:200]}
+        return out
+    return cached(('items', slot['file']), build)
+
+
+def slot_garage(slot):
+    """The Garage section's data for one save (garage.read): its vehicles, garages and spots, every property, the model
+    catalogue and the budgets, with the Autosave's size limit."""
+    def build():
+        import garage
+        out = garage.read(slot_bytes(slot))
+        out['sizeLimit'] = slot.get('sizeLimit')
+        return json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return cached(('garage', slot['file']), build)
+
+
+ITEM_CATALOG = {}
+
+
+def item_catalog():
+    """The item catalogue as JSON bytes, built once."""
+    if 'b' not in ITEM_CATALOG:
+        import items
+        ITEM_CATALOG['b'] = json.dumps(items.catalog(), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return ITEM_CATALOG['b']
+
+
 def slot_detail(slot):
     def range_scores():
         import activities2, featurelib
@@ -1151,9 +1261,10 @@ def slot_detail(slot):
                 for venue, course, tier in activities2._courses()]
 
     guns, err = slot_guns(slot)
-    return {'file': slot['file'], 'rangeScores': cached(('rangeScores', slot['file']), range_scores),
-            'featured': slot_featured(slot), 'ammo': slot.get('ammo') or [], 'weapons': slot_weapons(slot),
-            'guns': guns, 'errors': {'guns': err} if err else {}, 'applied': slot.get('applied'), 'modified': slot['modified']}
+    cons, cerr = slot_consumables(slot)
+    errors = {k: v for k, v in (('guns', err), ('consumables', cerr)) if v}
+    return {'file': slot['file'], 'rangeScores': cached(('rangeScores', slot['file']), range_scores), 'featured': slot_featured(slot), 'ammo': slot.get('ammo') or [], 'weapons': slot_weapons(slot),
+            'guns': guns, 'consumables': cons, 'errors': errors, 'applied': slot.get('applied'), 'modified': slot['modified']}
 
 
 def slot_stats(slot):
@@ -1174,6 +1285,8 @@ def _completion_label(x):
         return 'Challenge completed: ' + str(x.get('category', '')).capitalize()
     if 'added' in x and x.get('group'):
         return 'Compendium: %s added' % x['group']
+    if x.get('step') == 'compendium_vehicles':                 # the Completion tab's vehicles, or garage cars it lacked
+        return 'Vehicle compendium'
     if 'score' in str(x.get('step', '')):
         return 'Challenge progress kept in step'
     return str(x.get('category') or x.get('feature') or 'Change')
@@ -1188,7 +1301,7 @@ def summarize(plog):
         elif w == 'ammo':
             out.append({'kind': 'ammo', 'label': '%s (%s)' % (x.get('label') or x['type'] + ' ammo', 'Lucia' if x['inv'] == 0 else 'Jason'),
                         'from': x['from'], 'to': x['to']})
-        elif w in ('world', 'raw', 'completion', 'guns', 'physique'):
+        elif w in ('world', 'raw', 'completion', 'guns', 'physique', 'items', 'consumables', 'outfits', 'garage'):
             label = str(x.get('label') or _completion_label(x))
             same = next((c for c in out if c.get('kind') == 'stat' and c['label'] == label), None)
             if same and w == 'completion':
@@ -1209,14 +1322,42 @@ def summarize(plog):
 RESTORE_HOURS = float(os.environ.get('SAVEGARAGE_RESTORE_HOURS', 6))
 
 
-def restore_session(resume=False, selected_session=None):
-    """After a restart, pick up the latest download so the power button doesn't have to be pressed again. Reads local files only.
-    Skips downloads already sent back or older than RESTORE_HOURS: the player may have saved new progress since."""
-    # Search both locations after upgrading. Prefer the portable copy on a timestamp tie.
-    roots = dict.fromkeys([session_dir(), console_dir() / 'sessions'])
-    sessions = (p for root in roots for p in root.glob('*')
-                if re.fullmatch(r'[0-9]{8}-[0-9]{6}', p.name) and p.is_dir())
+def restorable(made, snapshot):
+    """Whether the automatic restore after a restart may pick up a download (snapshot), or a recovery made from it: made,
+    when it was downloaded or recovered (Unix time), at most RESTORE_HOURS ago and not later than now (a clock that went
+    back); not sent back since; not an earlier download used again (reused-from.txt, pull request #33)."""
+    return (0 <= time.time() - made <= RESTORE_HOURS * 3600 and not (snapshot / 'uploaded').exists()
+            and not (snapshot / 'reused-from.txt').exists())
+
+
+# What a save's edits were and what they changed (its "changes", which the Send step lists) are kept next to it in the
+# session's mod/ folder when they are saved, so both are there again after a restart; restoring the save removes them.
+SAVED_EDITS = ('.edits.json', '.changes.json')
+
+
+def saved_edits(sess, name):
+    """(applied, changes) kept for the save name in sess/mod: None and [] for one that isn't there or can't be read."""
+    def kept(suffix, kind):
+        try:
+            v = json.loads((sess / 'mod' / (name + suffix)).read_text('utf-8'))
+        except (OSError, ValueError):
+            return None
+        return v if isinstance(v, kind) else None
+    return kept(SAVED_EDITS[0], dict), kept(SAVED_EDITS[1], list) or []
+
+
+def restore_session(selected_session=None, resume=False):
+    """After a restart, pick up the latest download so the power button doesn't have to be pressed again, or the recovery
+    made from one that was in use (active-recovery.txt). Reads local files only. That automatic restore skips what
+    restorable() rules out: the player may have saved new progress since; a recovery's window starts when it was made.
+    selected_session: a download ("YYYYMMDD-HHMMSS") or a recovery ("YYYYMMDD-HHMMSS/<id>") the player picked, opened
+    whatever its age (the page warns about older and already sent downloads). True once a session is restored."""
+    roots = dict.fromkeys((session_dir(), console_dir() / 'sessions'))
+    sessions = sorted((p for root in roots for p in root.glob('*') if p.is_dir() and re.fullmatch(r'[0-9]{8}-[0-9]{6}', p.name)), key=lambda p: p.name)
+    if resume:
+        sessions = [p for p in sessions if p.name == STATE.get('resumeDownload')]
     recovery = None
+    automatic = not selected_session
     if selected_session and '/' in selected_session:
         recovery = resolve_recovery(selected_session, snapshot_history())
         if not recovery:
@@ -1224,20 +1365,20 @@ def restore_session(resume=False, selected_session=None):
         selected_session = source_snapshot(recovery).name
     elif not selected_session:
         recovery = resolve_recovery(active_recovery(), snapshot_history())
+        if recovery and not restorable(recovery_made(recovery), source_snapshot(recovery)):
+            recovery = None                     # too old, sent back or from a reused download: the latest download decides
         if recovery:
             selected_session = source_snapshot(recovery).name
     if selected_session:
-        sessions = (p for p in sessions if p.name == selected_session)
-    if resume:
-        sessions = (p for p in sessions if p.name == STATE.get('resumeDownload'))
-    sess = max(sessions, key=lambda p: p.name, default=None)
-    if sess is None:
+        sessions = [s for s in sessions if s.name == selected_session]
+    if not sessions:
         return
+    sess = max(sessions, key=lambda p: p.name)
     try:
-        age = time.time() - time.mktime(time.strptime(sess.name, '%Y%m%d-%H%M%S'))
+        made = time.mktime(time.strptime(sess.name, '%Y%m%d-%H%M%S'))
     except ValueError:
         return
-    if not selected_session and (age < 0 or age > RESTORE_HOURS * 3600 or (sess / 'uploaded').exists() or (sess / 'reused-from.txt').exists()):
+    if automatic and not recovery and not restorable(made, sess):
         return
     if recovery:
         sess = recovery
@@ -1264,7 +1405,7 @@ def restore_session(resume=False, selected_session=None):
     marker = sess / 'unreadable-slots.json'
     known_damaged = set(json.loads(marker.read_text('utf-8'))) if marker.is_file() else set()
     missing = [p for p in images if SLOT_RE.fullmatch(p.name) and p.name not in known_damaged
-               and not garlic.valid_decrypted_slot(sess / 'dec' / p.name, p.name)]
+               and damaged(p.name, sess / 'dec' / p.name)]
     if missing:
         if selected_session:
             raise Fail('incomplete_backup')
@@ -1298,12 +1439,8 @@ def restore_session(resume=False, selected_session=None):
             s['modified'] = orig.is_file() and orig.read_bytes() != f.read_bytes()   # the transfer library already holds an edited save
             s['recovered'] = (sess / 'before-recovery' / f.name).is_file()
             s['modified'] |= s['recovered']
-            ed = sess / 'mod' / (f.name + '.edits.json')                  # edits applied before a restart
-            if s['modified'] and ed.is_file():
-                try:
-                    s['applied'] = json.loads(ed.read_text('utf-8'))
-                except ValueError:
-                    pass
+            if s['modified']:                   # edits saved before a restart, and what they changed
+                s['applied'], s['changes'] = saved_edits(sess, f.name)
             slots.append(s)
     if not slots:
         if resume:
@@ -1387,6 +1524,9 @@ def download_try(opts):
                 raise Fail('download_failed', 'cancelled while choosing the account')
             p.stdin.write(json.dumps({'owner': CHOICE['owner']}) + '\n'); p.stdin.flush()
             at('downloading', accounts=None)
+        elif t == 'reused':
+            r.setdefault('reusedEntries', []).append(ev['entryId'])
+            r.setdefault('reuseDates', {})[ev['entryId']] = ev.get('sourceDate')
         elif t == 'owner':
             r['chosen'] = ev.get('owner')
         elif t == 'nosave':
@@ -1494,7 +1634,7 @@ def job_download(reuse=False):
     e = next((x for x in entries if chosen and x['owner'].lower() == chosen.lower()), entries[0]); owner = e['owner']
     uname = next((u['name'] for u in users if u['id'].lower() == owner.lower()), 'user')
     save_dir = lib / 'Saves' / owner / e['title']
-    imgs = transfer_files(save_dir)
+    imgs = transfer_files(save_dir) if save_dir.is_dir() else []        # no folder: the PS5 sent no file of the save
     if not imgs:
         raise Fail('download_failed', 'no files')
     (sess / 'orig').mkdir()
@@ -1571,6 +1711,22 @@ def patch_edits(body):
         if not isinstance(body['guns'], dict):
             raise ValueError('guns must be an object')
         edits['guns'] = body['guns']
+    if body.get('items'):
+        if not isinstance(body['items'], dict):
+            raise ValueError('items must be an object')
+        edits['items'] = body['items']
+    if body.get('consumables'):                 # the Ammo tab's consumables, to the most a character carries (consumables.py)
+        if not isinstance(body['consumables'], dict):
+            raise ValueError('consumables must be an object')
+        edits['consumables'] = body['consumables']
+    if body.get('outfits'):                     # the Wardrobe's saved outfits, into empty outfit slots (outfits.py, experimental)
+        if not isinstance(body['outfits'], dict):
+            raise ValueError('outfits must be an object')
+        edits['outfits'] = body['outfits']
+    if body.get('garage'):                      # the Garage section's cars and properties (garage.py)
+        if not isinstance(body['garage'], dict):
+            raise ValueError('garage must be an object')
+        edits['garage'] = body['garage']
     if body.get('raw'):
         if not isinstance(body['raw'], list):
             raise ValueError('raw must be a list')
@@ -1607,11 +1763,15 @@ def job_patch_many(items):
 
 
 def job_patch(slot_file, edits):
-    """edits: what savedit.apply takes (money, ammo, stats, guns, completion, world, raw), always applied to the original slot."""
+    """edits: what savedit.apply takes (money, ammo, stats, guns, items, consumables, outfits, garage, completion, world, raw), always applied
+    to the original slot. An Autosave whose memory.dat would pass savedit.AUTOSAVE_MAX is refused (save_autosave_too_big),
+    whatever the edits are."""
     sess = Path(STATE['session'])
     slot = slot_by_file(slot_file)
     if not slot:
         raise Fail('bad_slot')
+    if (slot.get('applied') or {}).get('vehicles'):
+        raise Fail('legacy_garage_edits')
     stage('patching')
     src = Path(slot['dir']) / slot['inner']
     try:
@@ -1620,15 +1780,18 @@ def job_patch(slot_file, edits):
         raise Fail('save_' + str(e))
     if not plog:
         raise Fail('no_change')
+    if slot['file'] == savedit.AUTOSAVE_FILE and len(data) > savedit.AUTOSAVE_MAX:
+        # the Autosave goes back into a fixed 2 MiB chives.dat; past this it may not fit a re-pack without compression
+        raise Fail('save_autosave_too_big', '%d bytes, at most %d' % (len(data), savedit.AUTOSAVE_MAX))
     if STATE.get('localEdit'):
         folder = sess / 'edited'
         folder.mkdir(exist_ok=True)
         tmp = folder / 'pending.tmp'
         # The editor can shrink a JSON section while preserving the old file length.
-        # Export the meaningful bytes with normal 16-byte alignment.
-        entries, _, _, _, tail = money._load(data)
-        end = max(start + size for _, _, _, start, size in entries) + len(tail)
-        data = data[:end] + money.jsav_padding(end)
+        # Export the meaningful bytes, then the zero bytes the game writes after them (money.jsav_padding; padding
+        # only to 16 bytes left none when the JSON ended on a 16-byte boundary). The size guard above has measured
+        # at least this much.
+        data = money.repad(data)
         tmp.write_bytes(data)
         os.replace(tmp, folder / slot['inner'])
         with LOCK:
@@ -1641,19 +1804,25 @@ def job_patch(slot_file, edits):
     shutil.copytree(slot['dir'], mod)
     (mod / slot['inner']).write_bytes(data)
     encrypt_and_import(sess, slot, mod)
-    (sess / 'mod' / (slot['file'] + '.edits.json')).write_text(json.dumps(edits), 'utf-8')
+    changes = summarize(plog)
+    for suffix, kept in zip(SAVED_EDITS, (edits, changes)):
+        (sess / 'mod' / (slot['file'] + suffix)).write_text(json.dumps(kept), 'utf-8')
     with LOCK:
-        slot['modified'] = True; slot['applied'] = edits; slot['changes'] = summarize(plog)
+        slot['modified'] = True; slot['applied'] = edits; slot['changes'] = changes
         STATE['readyToUpload'] = True
     stage('ready_to_upload')
 
 
 LOCAL_PREVIOUS = {}
-SESSION_FIELDS = ('session', 'resumeDownload', 'slots', 'user', 'users', 'title', 'fileCount', 'selectionId',
-                  'entryId', 'readyToUpload', 'skipped', 'reuseSummary')
+SESSION_FIELDS = ('session', 'slots', 'user', 'users', 'title', 'fileCount', 'selectionId',
+                  'entryId', 'readyToUpload', 'skipped', 'resumeDownload', 'reuseSummary', 'platform')
 
 
-def open_decrypted(filename, data, subtitle=''):
+def open_decrypted(filename, data, subtitle='', platform=None):
+    """Open a decrypted save on its own (localEdit). platform, for a save that came from another platform or with its
+    container (docs/API.md, "Saves from other platforms"): {'info': what state.platform shows, 'container': the ASAV it
+    came in or None, 'base': the profile zip it came from or None}; kept in the session's platform/ folder, so the
+    edited save can go back the way it came."""
     if not re.fullmatch(r'SARC[0-9]{4}|memory\.dat', filename):
         raise Fail('invalid_recovery_file')
     validate_recovery(data)
@@ -1668,9 +1837,11 @@ def open_decrypted(filename, data, subtitle=''):
         slot = read_slot(name, folder, standalone=True)
         if subtitle:
             slot['subtitle'] = subtitle
+        public = platform_keep(dest, filename, data, platform) if platform else None
         LOCAL_PREVIOUS.update({key: STATE.get(key) for key in SESSION_FIELDS})
-        STATE.update(localEdit=True, reuseSummary=None, session=str(dest), slots=[slot], user=None, users=[], title=None, fileCount=1,
-                     selectionId=secrets.token_hex(12), entryId=None, readyToUpload=False, skipped=[], resumeDownload=None)
+        STATE.update(localEdit=True, session=str(dest), slots=[slot], user=None, users=[], title=None, fileCount=1,
+                     selectionId=secrets.token_hex(12), entryId=None, readyToUpload=False, resumeDownload=None, skipped=[], reuseSummary=None,
+                     platform=public)
         CACHE.clear()
 
 
@@ -1703,17 +1874,26 @@ def backup_slots(session):
 
 
 def local_edit_files():
+    """The files edited on their own: {'id', 'name', 'modified', 'platform'}, platform being where a save opened from
+    another platform came from (its platform/info.json), else None."""
     entries = []
     for f in (DATA / 'decrypted-edits').glob('*/edited/*'):
         if re.fullmatch(r'SARC[0-9]{4}|memory\.dat', f.name) and re.fullmatch('[0-9a-f]{24}', f.parents[1].name):
-            entries.append({'id': f.parents[1].name, 'name': f.name, 'modified': int(f.stat().st_mtime)})
+            try:
+                source = json.loads((f.parents[1] / 'platform' / 'info.json').read_text('utf-8')).get('source')
+            except (OSError, ValueError, AttributeError):
+                source = None
+            entries.append({'id': f.parents[1].name, 'name': f.name, 'modified': int(f.stat().st_mtime),
+                            'platform': source if source in ('ps5', 'xbox', 'victory', 'whiplash') else None})
     return sorted(entries, key=lambda e: e['modified'], reverse=True)
 
 
 def close_decrypted(selection):
     with LOCK:
-        if JOB['status'] == 'running' or not STATE.get('localEdit') or selection != STATE['selectionId']:
-            raise Fail('no_session')
+        if JOB['status'] == 'running':
+            raise Fail('busy')
+        if not STATE.get('localEdit') or selection != STATE['selectionId']:
+            raise Fail('selection_changed')
         STATE.update(LOCAL_PREVIOUS, localEdit=False)
         LOCAL_PREVIOUS.clear()
         STATE['selectionId'] = secrets.token_hex(12)
@@ -1725,7 +1905,7 @@ def local_result(slot):
     return output if output.exists() else Path(slot['dir']) / slot['inner']
 
 
-def encrypt_and_import(sess, slot, mod, source_session=None):
+def encrypt_and_import(sess, slot, mod):
     cache = slotreuse.scope(console_dir(), STATE['user']['id'], STATE['title'], slot['file'])
     try:
         saved = slotreuse.cached_image(cache, mod, slot['account'])
@@ -1789,13 +1969,26 @@ def snapshot_history():
 
 
 def recovery_copies(original):
+    """A download's recovery copies, the newest first, by when each was made."""
     root = original / 'recoveries'
     if root.is_symlink() or not root.is_dir():
         return []
     return sorted((p for p in root.iterdir() if re.fullmatch('[0-9a-f]{24}', p.name)
                    and not p.is_symlink() and p.resolve().parent == root.resolve()
                    and (p / 'before-recovery').is_dir() and (p / 'lib').is_dir()),
-                  key=lambda p: p.stat().st_mtime_ns, reverse=True)
+                  key=recovery_made, reverse=True)
+
+
+def recovery_made(path):
+    """When a recovery copy was made (Unix time): "created" in its recovery-source.json. A copy without one, from a build
+    of pull request #34 before its merge, falls back to when its folder last changed (which a send-back changes too)."""
+    try:
+        made = json.loads((path / 'recovery-source.json').read_text('utf-8'))['created']
+        if isinstance(made, (int, float)) and not isinstance(made, bool) and math.isfinite(made):
+            return float(made)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return path.stat().st_mtime
 
 
 def recovery_key(path):
@@ -1921,6 +2114,7 @@ def validate_recovery(data, template=None):
             end = start + size
             json.loads(data[start:end])
         tail = money._load(template)[4] if template is not None else b']\r\n}'
+        # after the JSON only zero bytes, at most 17: the most the game writes there (money.jsav_padding)
         if not {money.SEC_INV, money.SEC_LEDGER, money.SEC_STAT} <= ids or data[end:end+len(tail)] != tail or len(data) - end - len(tail) > 17 or any(data[end+len(tail):]):
             raise ValueError
         money.scan(data)
@@ -1928,19 +2122,38 @@ def validate_recovery(data, template=None):
         raise Fail('invalid_recovery_file') from exc
 
 
+def sweep_recoveries(sessions):
+    """Take out the working copies (.recovery-*, about 230 MB each) that recoveries cut short left in a console's sessions
+    folder, when Save Garage was closed mid-job. Call it only while no other job runs: one job at a time uses one."""
+    for leftover in sessions.glob('.recovery-*'):
+        if leftover.is_dir() and not leftover.is_symlink():
+            try:
+                shutil.rmtree(leftover)
+            except OSError as e:
+                log('Could not remove what a recovery cut short left: %s' % e)
+
+
 def job_recover(name, selection_id, data):
     with LOCK:
         slot = slot_by_file(name)
-        if not STATE['session'] or selection_id != STATE.get('selectionId'):
+        if not STATE['session']:
             raise Fail('no_session')
+        if selection_id != STATE.get('selectionId'):
+            raise Fail('selection_changed')
         if not slot or slot.get('excluded'):
             raise Fail('bad_slot')
         sess = Path(STATE['session'])
         owner, title, entry_id = STATE['user']['id'], STATE['title'], STATE['entryId']
-    stage('preparing')
+    stage('recover_check')
     if len(data) > (sess / 'orig' / name).stat().st_size:
         raise Fail('invalid_recovery_file')
     validate_recovery(data, slot_bytes(slot))
+    # The save goes in with the zero bytes the game writes after its JSON (money.jsav_padding) in place of the file's
+    # own, which may be none: a file saved on this computer had none when its JSON ended on a 16-byte boundary.
+    data = money.repad(data)
+    if slot['file'] == savedit.AUTOSAVE_FILE and len(data) > savedit.AUTOSAVE_MAX:
+        # as job_patch: the Autosave goes back into a fixed 2 MiB chives.dat (a save from another platform can be bigger)
+        raise Fail('save_autosave_too_big', '%d bytes, at most %d' % (len(data), savedit.AUTOSAVE_MAX))
     if not backup_ready(sess, owner, title, entry_id):
         raise Fail('incomplete_backup')
     if not slot.get('modified') and data == slot_bytes(slot):
@@ -1950,6 +2163,7 @@ def job_recover(name, selection_id, data):
         log('The selected slot already contains this file; reusing its local image.')
         stage('ready_to_upload')
         return
+    sweep_recoveries(source_snapshot(sess).parent)
     with tempfile.TemporaryDirectory(prefix='.recovery-', dir=source_snapshot(sess).parent) as scratch:
         dest = Path(scratch) / 'session'
         dest.mkdir()
@@ -1960,9 +2174,10 @@ def job_recover(name, selection_id, data):
             if (sess / meta).exists():
                 shutil.copyfile(sess / meta, dest / meta)
         (dest / 'mod').mkdir()
-        for meta in (sess / 'mod').glob('*.edits.json'):
-            if meta.name != name + '.edits.json':
-                shutil.copyfile(meta, dest / 'mod' / meta.name)
+        for suffix in SAVED_EDITS:              # the other saves' edits, and what they changed
+            for meta in (sess / 'mod').glob('*' + suffix):
+                if meta.name != name + suffix:
+                    shutil.copyfile(meta, dest / 'mod' / meta.name)
         folder = dest / 'dec' / name
         before = dest / 'before-recovery' / name
         before.parent.mkdir(exist_ok=True)
@@ -1970,7 +2185,7 @@ def job_recover(name, selection_id, data):
             shutil.copyfile(folder / slot['inner'], before)
         (folder / slot['inner']).write_bytes(data)
         recovered = read_slot(name, folder)
-        output = encrypt_and_import(dest, recovered, folder, source_session=sess)
+        output = encrypt_and_import(dest, recovered, folder)
         image = dest / 'lib/Saves' / owner / title / name
         if (not 0 < output.stat().st_size <= (sess / 'orig' / name).stat().st_size
                 or not filecmp.cmp(output, image, shallow=False) or not backup_ready(dest, owner, title, entry_id)):
@@ -1984,8 +2199,9 @@ def job_recover(name, selection_id, data):
             slots = [dict(recovered, modified=True, recovered=True) if s['file'] == name else dict(s) for s in STATE['slots']]
             for s in slots:
                 s['dir'] = str(final / 'dec' / s['file'])
-            (dest / 'recovery-source.json').write_text(json.dumps({
-                'from': hashlib.sha256(str(sess).encode()).hexdigest()[:24], 'slot': name}), encoding='utf-8')
+            (dest / 'recovery-source.json').write_text(json.dumps({     # created: when, for the restore window and the order
+                'from': hashlib.sha256(str(sess).encode()).hexdigest()[:24], 'slot': name, 'created': round(time.time(), 3)}),
+                encoding='utf-8')
             dest.rename(final)
             remember_recovery(final)
             CACHE.clear()
@@ -2033,16 +2249,21 @@ def check_slot_backup(sess, name):
         raise Fail('missing_slot_backup')
 
 
-def job_restore():
-    """Put the original saves back into the transfer library (then send as usual to restore)."""
-    sess = Path(STATE['session']); stage('importing')
+def job_restore(slot_file=None):
+    """Put the original saves back into the transfer library (then send as usual to restore). slot_file: only that
+    save's original, and only its edits forgotten; the other saves keep theirs (job.slotFile names it)."""
+    sess = Path(STATE['session']); stage('importing', slotFile=slot_file)
     owner, title, entry = STATE['user']['id'], STATE['title'], STATE['entryId']
     if not backup_ready(sess, owner, title, entry, originals_only=True):
         raise Fail('incomplete_backup')
-    for s in STATE['slots']:
+    targets = [s for s in STATE['slots'] if slot_file is None or s['file'] == slot_file]
+    if not targets:
+        raise Fail('bad_slot')
+    for s in targets:
         if s['modified']:
             run_tool(['poc.dt_local_saves', 'import', str(sess / 'lib'), str(STATE['entryId']), s['file'], str(sess / 'orig' / s['file'])])
-            (sess / 'mod' / (s['file'] + '.edits.json')).unlink(missing_ok=True)
+            for suffix in SAVED_EDITS:
+                (sess / 'mod' / (s['file'] + suffix)).unlink(missing_ok=True)
             before = sess / 'before-recovery' / s['file']
             if before.is_file():
                 shutil.copyfile(before, Path(s['dir']) / s['inner'])
@@ -2055,6 +2276,8 @@ def job_restore():
             with LOCK:
                 s['modified'] = False; s['changes'] = []; s['applied'] = None
     for original in transfer_files(sess / 'orig'):
+        if slot_file is not None and original.name != slot_file:
+            continue                            # one save put back: the other files stay as they are
         live = sess / 'lib/Saves' / owner / title / original.name
         if not live.is_file() or not filecmp.cmp(live, original, shallow=False):
             run_tool(['poc.dt_local_saves', 'import', str(sess / 'lib'), str(entry), original.name, str(original)])
@@ -2096,6 +2319,60 @@ UPLOAD_POWER_LOG = {
 UPLOAD_RECEIPT_WAIT = 120
 
 
+
+
+def connection_note(line):
+    """The transfer tool's "[data] connection from ('fe80::…', 51234, 0, 2)" as a Show details line: which connection
+    (data or control) and over IPv4 or IPv6, without the address, which can identify the PS5. A send-back without a
+    data line never got the PS5's data connection: network, firewall or VPN (issue #31)."""
+    m = re.search(r"\[(data|tcp)\] connection from \('([^']*)'", line)
+    if not m:
+        return '[%s] connection from the PS5' % ('data' if '[data]' in line.lower() else 'tcp')
+    host = m[2].lower()
+    return '[%s] connection from the PS5 over %s' % (m[1], 'IPv6' if ':' in host and not host.startswith('::ffff:') else 'IPv4')
+
+
+def registry_note(line):
+    """The transfer tool's line for an account registry value the PS5 asked for (0xB5) as a Show details line, without
+    the PS5 user's ID: the key, its type and whether it went from the download or empty (issue #43). None for others."""
+    m = re.match(r'\[data\] (no )?registry value for user=\S+ key=(0x[0-9a-f]+) type=(\d+)', line)
+    if not m:
+        return None
+    return 'The PS5 asked for account registry value %s (type %s): %s' % (
+        m[2], m[3], 'the download has none, sent empty' if m[1] else 'sent the one from the download')
+
+
+UPLOAD_RECEIPT_WAIT = 120
+# the transfer code's lines for a request from the PS5 it had no answer for (pull request #40, GitHub issue #43): a
+# control or data request it doesn't support, or a user registry key it has no value for. They name the request without
+# its payload or the PS5 user's ID, and go in the details as they are.
+UNSUPPORTED_REQUEST = ('[compat] unsupported control request ', '[compat] unsupported data request ',
+                       '[compat] no registry value ')
+
+
+def receipt_name(path):
+    """A transfer path's file name alone, for a detail people paste into bug reports: never its folders, which hold the
+    PS5 user's ID."""
+    return re.split(r'[\\/]', str(path).strip())[-1]
+
+
+def receipt_mismatch(path, got, want):
+    """upload_incomplete's detail for a file the PS5 confirmed with another size than the upload's, or that isn't one of
+    its files."""
+    if want is None:
+        return '%s: %d bytes arrived, not one of the files sent' % (receipt_name(path), got)
+    return '%s: %d bytes arrived, %d expected' % (receipt_name(path), got, want)
+
+
+def receipts_short(files, total, missing):
+    """upload_incomplete's detail when the PS5 stopped short: the files confirmed, and the names of those it wasn't."""
+    names = sorted(receipt_name(p) for p in missing)
+    if not names:
+        return '%d of %d files arrived; the PS5 didn\'t finish the transfer' % (files, total)
+    more = ' and %d more' % (len(names) - 4) if len(names) > 4 else ''
+    return '%d of %d files arrived; missing %s%s' % (files, total, ', '.join(names[:4]), more)
+
+
 def upload_lines(stream, deadline):
     """Read independent control/data notifications with a deadline only while draining a closed session."""
     events = queue.SimpleQueue()
@@ -2118,17 +2395,6 @@ def upload_lines(stream, deadline):
         if line is None:
             return
         yield line
-
-
-def connection_note(line):
-    """The transfer tool's "[data] connection from ('fe80::…', 51234, 0, 2)" as a Show details line: which connection
-    (data or control) and over IPv4 or IPv6, without the address, which can identify the PS5. A send-back without a
-    data line never got the PS5's data connection: network, firewall or VPN (issue #31)."""
-    m = re.search(r"\[(data|tcp)\] connection from \('([^']*)'", line)
-    if not m:
-        return '[%s] connection from the PS5' % ('data' if '[data]' in line.lower() else 'tcp')
-    host = m[2].lower()
-    return '[%s] connection from the PS5 over %s' % (m[1], 'IPv6' if ':' in host and not host.startswith('::ffff:') else 'IPv4')
 
 
 def job_upload(target=None):
@@ -2161,6 +2427,9 @@ def job_upload(target=None):
            'DT_ORACLE_HOST': '127.0.0.1', 'DT_ORACLE_PORT': str(relay().port), 'DT_SYSTEM_VERSION': c['firmware']}
     if MAC:     # a Mac on Wi-Fi often misses the console's search broadcast, so the source announces itself
         env['DT_CONSOLE_IP'] = c['host']
+    registry = account_registry(sess, user['id'])
+    if registry:                # a PS5 that takes only accounts from Japan asks for one of them (issue #43)
+        env['DT_USER_REGISTRY'] = str(registry)
     t0 = time.monotonic()
     for sessions in dict.fromkeys([session_dir(), console_dir() / 'sessions']):
         slotreuse.invalidate_group(sessions)
@@ -2171,22 +2440,17 @@ def job_upload(target=None):
     drain_until = None
     waiting_for_data = False
     data_seen = False
+    unsupported = False
     disconnects = 0
-    data_notes = set()
     for line in upload_lines(p.stdout, lambda: drain_until):
         line = line.rstrip(); low = line.lower()
+        if low.startswith(UNSUPPORTED_REQUEST):
+            # a note for the hint of a close before any file. The source ends the control connection after a request it
+            # doesn't support, so the PS5 closes on a new one: the note waits for that close, or goes with a file.
+            unsupported = True
+            log(line)
         if low in UPLOAD_POWER_LOG:
             log(UPLOAD_POWER_LOG[low])
-        elif low.startswith('[tcp] connection from'):
-            data_notes.clear()
-            log(connection_note(line))
-        elif low.startswith('[data] connection from'):
-            note = connection_note(line)
-            if note not in data_notes:
-                log(note)
-                data_notes.add(note)
-        elif low.startswith('[cmd] session ended:') and not files and not closed:
-            log('The control connection ended before the first file finished.')
         hint = upload_network_hint(line)
         if hint:
             stage('waiting_console', hint=hint)
@@ -2194,6 +2458,11 @@ def job_upload(target=None):
             continue
         if 'srch' in low or not line:
             continue
+        if '[data] connection from' in low or '[tcp] connection from' in low:
+            log(connection_note(line))
+        note = registry_note(line)
+        if note:
+            log(note)
         if 'session ended' in low or 'connection ended' in low or 'traceback' in low or 'error' in low:
             refused_key_request(t0)             # a channel closed because GarlicSaves turned its key request down
         if 'could not read windows network adapters' in low:
@@ -2223,6 +2492,7 @@ def job_upload(target=None):
             if disconnects < 2:
                 stage('console_connected', hint=None)
         elif 'gfp5 id=' in low and ' path=' in low and files == 0:
+            unsupported = False
             stage('transferring', hint=None)
         elif drain_until is not None and '[data] gfp5 chunk' in low:
             drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
@@ -2232,14 +2502,16 @@ def job_upload(target=None):
                 continue
             key = (match[1], match[3])
             if expected.get(key) != int(match[2]):
-                raise Fail('upload_incomplete', Path(key[1]).name)
-            if key not in completed and drain_until is not None:
-                drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
-            first_receipt = not completed
-            completed.add(key)
-            files = len(completed)
-            if first_receipt:
-                stage('transferring', hint=None)
+                raise Fail('upload_incomplete', receipt_mismatch(match[3], int(match[2]), expected.get(key)))
+            if key not in completed:
+                completed.add(key)
+                files = len(completed)
+                if closed and not (finished and files == total):
+                    if drain_until is None:     # the first file since a close with none: that close's hint goes
+                        stage('waiting_receipts', hint=None)
+                    drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
+                elif files == 1:
+                    stage('transferring', hint=None)
             with LOCK:
                 JOB['progress'] = {'files': files, 'total': total}
         elif 'response complete cmd=0xb3' in low:
@@ -2256,19 +2528,17 @@ def job_upload(target=None):
                 with LOCK:
                     network_hint = isinstance(JOB.get('hint'), dict)
                 if not network_hint:
-                    stage('waiting_console', hint='upload_no_files_yet')
+                    stage('waiting_console', hint='upload_no_files_unsupported' if unsupported else 'upload_no_files_yet')
                     log('Control session ended before the first file completed (0 of %d).' % total)
+                unsupported = False             # it was this close's: a later attempt starts without it
         elif 'address already in use' in low or 'winerror 10048' in low:
             raise Fail('port_in_use', line)
         elif 'traceback' in low or 'error' in low:
             log(line)
         if closed and finished and files == total:
-            stage('transferring', hint=None)
             break
     if files and (files != total or not finished or not closed):
-        missing = ', '.join(Path(path).name for _, path in sorted(expected.keys() - completed))
-        detail = '%d/%d' % (files, total)
-        raise Fail('upload_incomplete', detail + (' · ' + missing if missing else ''))
+        raise Fail('upload_incomplete', receipts_short(files, total, [p for k, p in expected if (k, p) not in completed]))
     if not (closed and finished and files == total):
         refused_key_request(t0)
         raise Fail('upload_failed', 'process ended')
@@ -2326,6 +2596,7 @@ def public_state(polling=False):
         s['job']['serviceQueue'] = service_queue()
         s['titles'] = GTA_TITLES
         s['canQuit'] = DESKTOP
+        s['shell'] = SHELL or None
         s['version'] = VERSION
         s['update'] = update_state()
         s['garlic'] = garlic_state()
@@ -2342,18 +2613,581 @@ def update_state():
     return u
 
 
+# ---------------- Xbox-format saves: EXPERIMENTAL, not tested on an Xbox yet (docs/API.md, "Xbox saves") ----------------
+# engine/xboxsave.py reads and writes the game's own save container. The /api/xbox/ endpoints answer this computer only,
+# send nothing anywhere (the one download, the key file, happens only when the user asks for it), and keep their files
+# in the data folder's xbox/ folder. Save Garage has no key values of its own: the user gives them (xbox_install_keys).
+import xboxsave
+
+XBOX_KEEP = 20                                  # imports kept in the data folder; the oldest go first
+XBOX_ID_RE = re.compile(r'[0-9a-f]{24}')
+XBOX_NOTE = '''GTA VI story save in the Xbox Series format, made by Save Garage {version}.
+
+EXPERIMENTAL: NOT TESTED ON AN XBOX. Keep a copy of anything you replace with it.
+
+{slot}/Save Game Data      the save: the game's ASAV container, version 2 (Xbox), "{title}"
+{slot}/Save Game Header    the 296-byte header the game keeps next to it
+
+On an Xbox the game keeps these two blobs in a connected-storage container named {slot}. There is no known way to copy
+a save to or from a retail Xbox Series console, so this is for tools that can, now or later.
+'''
+
+
+def xbox_dir():
+    return DATA / 'xbox'
+
+
+def xbox_keys():
+    """The key values the user gave (xbox/keys.json in the data folder, mode 600), or None."""
+    try:
+        return xboxsave.parse_keys((xbox_dir() / 'keys.json').read_bytes())
+    except (OSError, xboxsave.XboxSaveError):
+        return None
+
+
+def xbox_imports():
+    """The imports kept, newest first."""
+    out = []
+    for d in (xbox_dir() / 'imports').glob('*'):
+        if XBOX_ID_RE.fullmatch(d.name) and (d / 'info.json').is_file():
+            try:
+                info = json.loads((d / 'info.json').read_text('utf-8'))
+            except ValueError:
+                continue
+            out.append({k: info.get(k) for k in ('id', 'name', 'slot', 'title', 'platform', 'created')})
+    return sorted(out, key=lambda i: i.get('created') or 0, reverse=True)
+
+
+def xbox_status():
+    return {'experimental': True, 'tested': False, 'keys': xbox_keys() is not None, 'keysSource': xboxsave.KEYS_SOURCE_URL,
+            'keysSourceSha256': xboxsave.KEYS_SOURCE_SHA256, 'maxBytes': xboxsave.MAX_FILE, 'imports': xbox_imports()}
+
+
+def xbox_install_keys(data):
+    """Keep the four values of a key file the user gave, once they match xboxsave.KEYS_FINGERPRINT (nothing in the file
+    runs: the values are read as text)."""
+    keys = xboxsave.parse_keys(data)
+    xbox_dir().mkdir(parents=True, exist_ok=True)
+    write_private(xbox_dir() / 'keys.json', xboxsave.keys_json(keys))
+
+
+def xbox_fetch_keys():
+    """Only when the user asks on the page: download the published file once (HTTPS, at most 256 KiB, through the proxy
+    Save Garage uses) and keep its values when it is exactly that file. Nothing about the user or the saves goes out."""
+    try:
+        data = updater.Fetcher(G.proxy).get(xboxsave.KEYS_SOURCE_URL, xboxsave.MAX_KEY_FILE, 60, accept='text/plain')
+    except updater.UpdateError as e:
+        raise Fail('xbox_keys_download', e.code)
+    if hashlib.sha256(data).hexdigest() != xboxsave.KEYS_SOURCE_SHA256:
+        raise Fail('xbox_keys_unknown', 'the downloaded file is not the one expected')
+    xbox_install_keys(data)
+
+
+def xbox_import(data):
+    """An Xbox-format save file (the "Save Game Data" blob; a PS5 container or a GarlicSaves chives.dat holding one is read
+    the same way) -> its JSAV, kept under xbox/imports/<id> in the data folder with the container it came in, and what
+    the page shows (docs/API.md)."""
+    info = xboxsave.detect(data)
+    fmt = info.get('format')
+    if fmt == 'jsav':
+        raise Fail('xbox_already_decoded')              # open it as a local file instead
+    if fmt not in ('asav', 'slayer'):
+        raise Fail(info.get('why') or 'xbox_not_a_save')
+    if fmt == 'slayer':
+        data = xboxsave.unwrap_slayer(data)
+    jsav, h = xboxsave.decode(data, xbox_keys())
+    root = xbox_dir() / 'imports'
+    iid = secrets.token_hex(12)
+    d = root / iid
+    d.mkdir(parents=True)
+    (d / 'source.asav').write_bytes(data[:h.end])
+    (d / 'save.jsav').write_bytes(jsav)
+    menu = xboxsave.ps5_menu_fields(h)
+    out = dict(xboxsave.describe(h), id=iid, created=int(time.time()), source=fmt, experimental=True, tested=False,
+               ps5={'subtitle': menu['SUBTITLE'], 'listParam': menu['SAVEDATA_LIST_PARAM'].hex()})
+    (d / 'info.json').write_text(json.dumps(out), 'utf-8')
+    kept = sorted((p for p in root.glob('*') if XBOX_ID_RE.fullmatch(p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in kept[XBOX_KEEP:]:
+        shutil.rmtree(p, ignore_errors=True)
+    return out
+
+
+def xbox_import_dir(iid):
+    d = xbox_dir() / 'imports' / str(iid)
+    if not isinstance(iid, str) or not XBOX_ID_RE.fullmatch(iid) or not (d / 'info.json').is_file():
+        raise Fail('xbox_no_import')
+    return d
+
+
+def xbox_export_import(iid, jsav=None):
+    """An import as an Xbox "Save Game Data" blob: as it came when jsav is None or unchanged (a PS5 container converted
+    1 to 1), else jsav packed into a new container that keeps the import's header (title, slot, time, percentage)."""
+    d = xbox_import_dir(iid)
+    src = (d / 'source.asav').read_bytes()
+    if jsav is None or jsav == (d / 'save.jsav').read_bytes():
+        if xboxsave.parse_header(src).version == xboxsave.XBOX:
+            return src
+        return xboxsave.convert(src, xbox_keys(), xboxsave.XBOX)
+    return xboxsave.encode(jsav, src, xbox_keys(), xboxsave.XBOX)
+
+
+def xbox_export_slot(slot_file):
+    """A slot of the PS5 download as an Xbox "Save Game Data" blob: as the game wrote it (its container from chives.dat,
+    converted 1 to 1 and checked against the decrypted copy), or, once Save Garage edited it, the edited JSAV packed
+    into a new container that keeps the slot's header."""
+    slot = slot_by_file(slot_file) if STATE['session'] else None
+    if not slot:
+        raise Fail('no_slot')
+    chives = Path(slot['dir']) / 'chives.dat'
+    ps5 = xboxsave.unwrap_slayer(chives.read_bytes()) if chives.is_file() else None
+    if ps5 is None:
+        raise Fail('xbox_no_container')                 # GarlicSaves sent no chives.dat with this slot
+    edited = Path(STATE['session']) / 'mod' / Path(slot['dir']).name / slot['inner']
+    if slot.get('modified') and edited.is_file():
+        return xboxsave.encode(edited.read_bytes(), ps5, xbox_keys(), xboxsave.XBOX)
+    return xboxsave.convert(ps5, xbox_keys(), xboxsave.XBOX, expect=slot_bytes(slot))
+
+
+def xbox_zip(data):
+    """The two blobs of an Xbox slot's container and a note, as a zip: (bytes, file name)."""
+    import io
+    h = xboxsave.parse_header(data)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        z.writestr('%s/%s' % (h.slot, xboxsave.BLOB_DATA), data)
+        z.writestr('%s/%s' % (h.slot, xboxsave.BLOB_HEADER), xboxsave.save_game_header(data))
+        z.writestr('README.txt', XBOX_NOTE.format(version=VERSION, slot=h.slot, title=h.title))
+    return buf.getvalue(), '%s-xbox.zip' % h.slot
+
+
+# ---------------- Saves from other platforms: Xbox Series, VIctory and Whiplash. EXPERIMENTAL, not tested there yet ----
+# (docs/API.md, "Saves from other platforms"). engine/platforms.py finds the save in what the player has (a file, a slot
+# folder, a profile zip, a backup) and writes an edited save back the way each platform takes it. The /api/platform/
+# endpoints answer this computer only, as /api/xbox/ does; uploads and exports stay in the data folder's platform/
+# folder, the newest PLATFORM_KEEP of each. Nothing is written to a game's own folders, and nothing goes anywhere.
+import platforms
+
+PLATFORM_KEEP = 12
+PLATFORM_TARGETS = ('xbox', 'victory', 'whiplash', 'ps5-file')
+PLATFORM_MODES = {'xbox': ('blobs',), 'victory': ('profile', 'alone', 'folder'), 'whiplash': ('backup', 'folder'),
+                  'ps5-file': ('file',)}
+PLATFORM_NAMES = {'ps5': 'PS5', 'xbox': 'Xbox Series', 'victory': 'VIctory', 'whiplash': 'Whiplash'}
+PLATFORM_README = {
+    'victory': '''GTA VI story save for VIctory, made by Save Garage {version}: {what}.
+
+EXPERIMENTAL: NOT TESTED ON VICTORY YET. Keep the zip VIctory makes of your saves before an import.
+
+1. Put this zip in the Saves folder beside game_scarlett_master.exe (where F1 > EXPORT SAVE puts its zips).
+2. In the game, press F1 > IMPORT SAVE and pick this zip.
+3. Restart the game. VIctory puts the import in place at the start, after zipping your old saves into the Saves folder
+   ("backup before import ...").
+4. Load the save from Load Game.
+
+{keeps}
+''',
+    'victory-folder': '''GTA VI story save, made by Save Garage {version}: {what}.
+
+EXPERIMENTAL: NOT TESTED ON VICTORY OR WHIPLASH YET. Keep a copy of your saves folder first.
+
+The zip holds one slot's folder, {folder}, with a newer version (v{n}) than the
+one you have. With the game closed, copy the 7952987A folder in this zip into the game's data folder (the one that holds
+7952987A), and let it merge with the folders there or replace that slot's folder. The game reads the newest version.
+''',
+    'whiplash': '''GTA VI story save for Whiplash, made by Save Garage {version}: {what}.
+
+EXPERIMENTAL: NOT TESTED ON WHIPLASH YET.
+
+This is your backup of the game's 7952987A folder with that one save changed: {keeps}
+1. Close the game.
+2. In the game's data folder, rename the 7952987A folder (to 7952987A-before, for example), so you keep it.
+3. Put the 7952987A folder from this zip in its place.
+4. Start the game and load the save. To go back, delete the new folder and give the old one its name again.
+
+A build with VIctory's F1 > IMPORT SAVE can import this zip instead: put it in the Saves folder beside the game.
+''',
+    'xbox': '''GTA VI story save in the Xbox Series format, made by Save Garage {version}: {what}.
+
+EXPERIMENTAL: NOT TESTED ON AN XBOX.
+
+{slot}/Save Game Data      the save: the game's ASAV container, version 2 (Xbox)
+{slot}/Save Game Header    the 296-byte header the game keeps next to it
+
+On an Xbox the game keeps these two blobs in a connected-storage container named {slot}. There is no known way yet to
+copy a save to or from a retail Xbox Series console, so this is for tools that can, now or later.
+'''}
+
+
+def platform_dir():
+    return DATA / 'platform'
+
+
+def platform_prune(root, keep=PLATFORM_KEEP):
+    kept = sorted((p for p in root.glob('*') if XBOX_ID_RE.fullmatch(p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in kept[keep:]:
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def platform_status():
+    return dict(xbox_status(), maxUpload=platforms.MAX_UPLOAD, platforms=list(platforms.PLATFORMS), targets=list(PLATFORM_TARGETS))
+
+
+def platform_store(name, data):
+    """Keep an upload (a file or a zip) and say what it is (platforms.inspect: no key needed)."""
+    name = str(name or '')[-200:]
+    info = platforms.inspect(name, data)
+    root = platform_dir() / 'uploads'
+    uid = secrets.token_hex(12)
+    d = root / uid
+    d.mkdir(parents=True)
+    (d / 'upload.bin').write_bytes(data)
+    public = dict(info, id=uid, fileName=name.replace('\\', '/').rsplit('/', 1)[-1], created=int(time.time()))
+    (d / 'info.json').write_text(json.dumps(public), 'utf-8')
+    platform_prune(root)
+    return public
+
+
+def platform_upload(uid):
+    d = platform_dir() / 'uploads' / str(uid)
+    if not isinstance(uid, str) or not XBOX_ID_RE.fullmatch(uid) or not (d / 'info.json').is_file():
+        raise Fail('platform_no_upload')
+    info = json.loads((d / 'info.json').read_text('utf-8'))
+    return (d / 'upload.bin').read_bytes(), info
+
+
+def platform_public(got, info, base=None):
+    """What state.platform shows of a save opened from another platform (docs/API.md)."""
+    out = {'source': got['platform'], 'platforms': got['platforms'], 'kind': got['kind'], 'slot': got['slot'],
+           'name': got['name'], 'title': got.get('title'), 'container': got.get('container') is not None,
+           'fileName': info.get('fileName'), 'experimental': True, 'tested': False, 'base': None}
+    if base is not None:
+        out['base'] = {'kind': info.get('kind'), 'profile': info.get('profile'),
+                       'saves': [{k: s.get(k) for k in ('slot', 'name', 'title', 'percent', 'supported')} for s in info.get('saves', [])]}
+    return out
+
+
+def platform_keep(dest, filename, jsav, platform):
+    """Keep what a save opened with platform info needs to go back: its container and profile, in dest/platform/."""
+    d = dest / 'platform'
+    d.mkdir()
+    if platform.get('container'):
+        (d / 'container.asav').write_bytes(platform['container'])
+    if platform.get('base'):
+        (d / 'base.zip').write_bytes(platform['base'])
+    # the save the container holds: the one opened now, or, for a save edited earlier and opened again, the one it was
+    # opened from first (an export of the edited save must never fall back on the container's 1-to-1 copy)
+    sha = platform['containerSha256'] if 'containerSha256' in platform else \
+        hashlib.sha256(jsav).hexdigest() if platform.get('container') else None
+    info = dict(platform['info'], jsavSha256=sha)
+    (d / 'info.json').write_text(json.dumps(info), 'utf-8')
+    return {k: v for k, v in info.items() if k != 'jsavSha256'}
+
+
+def platform_reload(folder):
+    """The platform info of a save edited on this computer, to open it again with it (local-reopen)."""
+    d = folder / 'platform'
+    try:
+        info = json.loads((d / 'info.json').read_text('utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict):
+        return None
+    container = (d / 'container.asav').read_bytes() if (d / 'container.asav').is_file() else None
+    base = (d / 'base.zip').read_bytes() if (d / 'base.zip').is_file() else None
+    sha = info.pop('jsavSha256', None)
+    return {'info': info, 'container': container, 'base': base, 'containerSha256': sha}
+
+
+def platform_from_backup(folder, name, data, subtitle):
+    """A PS5 save opened on its own from a download on this computer keeps the game's own container (chives.dat),
+    so it can go to another platform 1 to 1."""
+    try:
+        container = xboxsave.unwrap_slayer((folder / 'chives.dat').read_bytes())
+        if container is None:
+            return None
+        h = xboxsave.parse_header(container)
+    except (OSError, xboxsave.XboxSaveError):
+        return None
+    got = {'platform': 'ps5', 'platforms': ['ps5'], 'kind': 'download', 'slot': h.slot, 'name': name, 'title': subtitle,
+           'container': container}
+    return {'info': platform_public(got, {'fileName': name}), 'container': container, 'base': None}
+
+
+def platform_open(uid, save_id, source=None):
+    """Open one save of an upload in the editor, as a local file with its platform. source: where the player says it
+    comes from, one of the upload's platforms (the file alone can't tell an Xbox, VIctory or Whiplash save apart: a
+    title-folder backup may be VIctory's as well as Whiplash's); else the one inspect gives."""
+    if JOB['status'] == 'running' or STATE.get('localEdit'):
+        raise Fail('busy')                          # a file open on its own is closed first, as for every local file
+    data, info = platform_upload(uid)
+    got = platforms.extract(info.get('fileName') or '', data, save_id, xbox_keys())
+    if source is not None:
+        if source not in got['platforms']:
+            raise Fail('bad_request')
+        got['platform'] = source
+    base = data if got.get('profile') is not None else None
+    public = platform_public(got, info, base)
+    open_decrypted(got['name'], got['jsav'], got.get('title') or '', {'info': public, 'container': got.get('container'), 'base': base})
+
+
+def platform_source(body):
+    """The save an export starts from: the file open on its own, or a save of the PS5 download (body['file'])."""
+    if STATE.get('localEdit'):
+        if body.get('selectionId') != STATE.get('selectionId'):
+            raise Fail('selection_changed')
+        sl = STATE['slots'][0]
+        sess = Path(STATE['session'])
+        kept = platform_reload(sess) or {}
+        info = kept.get('info') or {}
+        jsav = local_result(sl).read_bytes()
+        slot = info.get('slot') or (xboxsave.AUTOSAVE_SLOT if sl['inner'] == 'memory.dat' else sl['inner'])
+        return {'jsav': jsav, 'slot': slot, 'title': info.get('title') or sl.get('subtitle') or '', 'container': kept.get('container'),
+                'containerSha256': kept.get('containerSha256'), 'base': kept.get('base'), 'source': info.get('source') or 'ps5',
+                'name': sl['inner']}
+    if JOB['status'] == 'running':
+        raise Fail('busy')
+    sl = slot_by_file(body.get('file') or '') if STATE['session'] else None
+    if not sl:
+        raise Fail('no_slot')
+    original = slot_bytes(sl)
+    edited = Path(STATE['session']) / 'mod' / Path(sl['dir']).name / sl['inner']
+    jsav = edited.read_bytes() if sl.get('modified') and edited.is_file() else original
+    container = None
+    try:
+        container = xboxsave.unwrap_slayer((Path(sl['dir']) / 'chives.dat').read_bytes())
+    except OSError:
+        pass
+    slot = xboxsave.AUTOSAVE_SLOT if sl['inner'] == 'memory.dat' else sl['inner']
+    return {'jsav': jsav, 'slot': slot, 'title': sl.get('subtitle') or '', 'container': container,
+            'containerSha256': hashlib.sha256(original).hexdigest() if container else None, 'base': None, 'source': 'ps5',
+            'name': sl['inner']}
+
+
+def platform_base(body, src):
+    """The profile an export writes into: an upload the page names (body['base']), the one the save came from
+    ('source', the default), or none ('none')."""
+    b = body.get('base', 'source')
+    if b == 'none':
+        return None, None
+    if b == 'source' or b is None:
+        data = src.get('base')
+        if data is None:
+            return None, None
+    else:
+        data, info = platform_upload(b)
+        if info.get('kind') not in ('profile', 'backup'):
+            raise Fail('platform_not_a_profile')
+    z, members = platforms.zip_members(data)
+    return platforms.read_profile(z, members), data
+
+
+def platform_percent(jsav):
+    """The 100% checklist figure of a save, for a header made from nothing."""
+    try:
+        import checklist
+        o = checklist.read(jsav, items=False)['overall']
+        v = o.get('stored') if o.get('stored') is not None else o.get('computed')
+        return float(v) if v is not None else 0.0
+    except Exception:
+        return 0.0
+
+
+def platform_export(body):
+    """Write the save for a platform (docs/API.md): the file kept in the data folder's platform/exports/, and what the
+    page shows about it."""
+    target = body.get('target')
+    if target not in PLATFORM_TARGETS:
+        raise Fail('bad_request')
+    mode = body.get('mode') or None
+    if mode is not None and mode not in PLATFORM_MODES[target]:
+        raise Fail('bad_request')
+    src = platform_source(body)
+    dest = body.get('slot') or src['slot']
+    if not isinstance(dest, str) or not platforms.STORY_RE.fullmatch(dest):
+        raise Fail('platform_bad_slot')
+    jsav = src['jsav']
+    if target == 'ps5-file':
+        # ending where its JSON does, with the zero bytes the game writes after it (money.jsav_padding): a save of a
+        # PS5 download that an edit made shorter keeps its old length, and /api/recover-slot takes at most 17 zero bytes
+        # there
+        data, name = money.repad(jsav), xboxsave.name_for(dest)
+        summary = {'how': 'file'}
+    else:
+        keys = xbox_keys()
+        if keys is None:
+            raise Fail('xbox_keys_missing')
+        profile, _ = platform_base(body, src) if target in ('victory', 'whiplash') else (None, None)
+        if mode is None:
+            mode = {'xbox': 'blobs', 'victory': 'profile' if profile is not None else None,
+                    'whiplash': 'backup' if profile is not None else 'folder'}[target]
+            if mode is None:
+                raise Fail('platform_need_profile')
+        if mode in ('profile', 'backup') and profile is None:
+            raise Fail('platform_need_profile')
+        container = src.get('container')
+        unchanged = container is not None and src.get('containerSha256') == hashlib.sha256(jsav).hexdigest()
+        template = None
+        if container is None and profile is not None:
+            found = next((s for s in platforms.profile_saves(profile) if s['slot'] == dest and s['asav']), None)
+            template = found['asav'] if found else None
+        asav = platforms.make_asav(jsav, keys, dest, xboxsave.XBOX, container=container, original=jsav if unchanged else None,
+                                   template=template, title=src['title'],
+                                   percent=platform_percent(jsav) if container is None and template is None else None)
+        h = xboxsave.parse_header(asav)
+        what = '%s, "%s"' % (dest, h.title)
+        if target == 'xbox':
+            data, summary = platforms.xbox_zip(asav, dest, jsav, keys, PLATFORM_README['xbox'].format(version=VERSION, what=what, slot=dest))
+            name = '%s-xbox.zip' % dest
+        elif mode == 'folder':
+            folder = platforms.TITLE_ID + '/' + platforms.SAVES + platforms.container_folder(dest)
+            readme = PLATFORM_README['victory-folder'].format(version=VERSION, what=what, folder=folder,
+                                                               n=platforms.folder_version(profile, dest))
+            data, summary = platforms.slot_folder_zip(asav, dest, jsav, keys, profile, readme)
+            name = 'Save Garage - %s folder.zip' % dest
+        elif target == 'victory':
+            keeps = ('It keeps your other saves and your VIctory profile as they were in the zip you gave Save Garage.'
+                     if mode == 'profile' else
+                     'It holds only this save: VIctory replaces all your saves with it, and makes a new profile.')
+            readme = PLATFORM_README['victory'].format(version=VERSION, what=what, keeps=keeps)
+            data, summary = platforms.victory_import(asav, dest, jsav, keys, profile if mode == 'profile' else None, readme)
+            name = 'Save Garage - %s for VIctory.zip' % dest
+        else:
+            readme = PLATFORM_README['whiplash'].format(version=VERSION, what=what,
+                                                         keeps='every other save, your profile and storage stay as they were in it.')
+            data, summary = platforms.whiplash_backup(asav, dest, jsav, keys, profile, readme)
+            name = 'Save Garage - %s for Whiplash.zip' % dest
+        summary.update(title=h.title, header='container' if container is not None else 'template' if template is not None else 'made',
+                       unchanged=unchanged and dest == src['slot'])
+    root = platform_dir() / 'exports'
+    eid = secrets.token_hex(12)
+    d = root / eid
+    d.mkdir(parents=True)
+    (d / 'file').write_bytes(data)
+    out = {'id': eid, 'name': name, 'size': len(data), 'target': target, 'mode': mode, 'slot': dest, 'from': src['slot'],
+           'source': src['source'], 'summary': summary, 'experimental': True, 'tested': False, 'created': int(time.time())}
+    (d / 'info.json').write_text(json.dumps(out), 'utf-8')
+    platform_prune(root)
+    return out
+
+
+def platform_download(eid):
+    d = platform_dir() / 'exports' / str(eid)
+    if not isinstance(eid, str) or not XBOX_ID_RE.fullmatch(eid) or not (d / 'info.json').is_file():
+        raise Fail('platform_no_export')
+    info = json.loads((d / 'info.json').read_text('utf-8'))
+    return (d / 'file').read_bytes(), info
+
+
+def content_disposition(name):
+    """attachment, with an ASCII name and the exact one in RFC 5987 form."""
+    from urllib.parse import quote
+    plain = re.sub(r'[^A-Za-z0-9 ._()-]', '_', name) or 'save'
+    return 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (plain, quote(name))
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "SaveGarage"
 
     def log_message(self, *a):
         pass
 
-    def _send(self, code, obj=None, raw=None, ctype='application/json; charset=utf-8'):
+    def _send(self, code, obj=None, raw=None, ctype='application/json; charset=utf-8', headers=None):
         body = raw if raw is not None else json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header('Cache-Control', 'no-store'); self.end_headers(); self.wfile.write(body)
 
-    def _local_only(self):
+    def _octets(self, n, limit=xboxsave.MAX_FILE, empty=False):
+        """The request body as raw bytes: application/octet-stream, at most limit bytes."""
+        if self.headers.get_content_type() != 'application/octet-stream' or not (0 if empty else 1) <= n <= limit:
+            raise Fail('xbox_bad_upload', 'application/octet-stream, 1 to %d bytes' % limit)
+        data = self.rfile.read(n) if n else b''
+        if len(data) != n:
+            raise Fail('xbox_bad_upload', 'the upload ended early')
+        return data
+
+    def _json_body(self, n):
+        if not 0 < n <= 65536:
+            raise Fail('bad_request')
+        body = json.loads(self.rfile.read(n) or b'{}')
+        if not isinstance(body, dict):
+            raise Fail('bad_request')
+        return body
+
+    def _xbox(self, method, url, n=0):
+        """The /api/xbox/ endpoints (docs/API.md, "Xbox saves"). This computer only, whatever SAVEGARAGE_ALLOW says."""
+        path, q = url.path, parse_qs(url.query)
+        try:
+            try:
+                local = ipaddress.ip_address(self.client_address[0]).is_loopback
+            except ValueError:
+                local = False
+            if not local:
+                return self._send(403, {'error': 'forbidden'})
+            if method == 'GET' and path == '/api/xbox/status':
+                return self._send(200, xbox_status())
+            if method == 'GET' and path == '/api/xbox/jsav':          # an import's JSAV, for the local-file editor
+                d = xbox_import_dir((q.get('id') or [''])[0])
+                name = json.loads((d / 'info.json').read_text('utf-8'))['name']
+                return self._send(200, raw=(d / 'save.jsav').read_bytes(), ctype='application/octet-stream',
+                                  headers={'Content-Disposition': 'attachment; filename="%s"' % name})
+            if method == 'POST' and path == '/api/xbox/inspect':      # what a file is; no key needed, nothing kept
+                return self._send(200, xboxsave.detect(self._octets(n)))
+            if method == 'POST' and path == '/api/xbox/import':
+                return self._send(200, xbox_import(self._octets(n)))
+            if method == 'POST' and path == '/api/xbox/export':
+                if q.get('slot'):                                     # a slot of the PS5 download
+                    if JOB['status'] == 'running':
+                        raise Fail('busy')
+                    data = xbox_export_slot(q['slot'][0])
+                elif q.get('id'):                                     # an import, unchanged or with the edited JSAV
+                    data = xbox_export_import(q['id'][0], self._octets(n, empty=True) if n else None)
+                else:
+                    raise Fail('bad_request')
+                z, name = xbox_zip(data)
+                return self._send(200, raw=z, ctype='application/zip',
+                                  headers={'Content-Disposition': 'attachment; filename="%s"' % name})
+            if method == 'GET' and path == '/api/platform/status':
+                return self._send(200, platform_status())
+            if method == 'POST' and path == '/api/platform/inspect':     # what a file or zip is, kept for open and export
+                return self._send(200, platform_store((q.get('name') or [''])[0], self._octets(n, limit=platforms.MAX_UPLOAD)))
+            if method == 'POST' and path == '/api/platform/open':        # one save of an upload, in the editor
+                body = self._json_body(n)
+                platform_open(body.get('id'), body.get('save'), body.get('platform'))
+                return self._send(200, public_state())
+            if method == 'POST' and path == '/api/platform/export':      # the save written for a platform
+                return self._send(200, platform_export(self._json_body(n)))
+            if method == 'GET' and path == '/api/platform/download':
+                data, info = platform_download((q.get('id') or [''])[0])
+                return self._send(200, raw=data, ctype='application/zip' if info['name'].endswith('.zip') else 'application/octet-stream',
+                                  headers={'Content-Disposition': content_disposition(info['name'])})
+            if method == 'POST' and path == '/api/xbox/keys':
+                if self.headers.get_content_type() == 'application/octet-stream':
+                    if n > xboxsave.MAX_KEY_FILE:         # far bigger than the key file: say it's the wrong file, not "too big"
+                        raise Fail('xbox_keys_unknown', 'file too big for the key file')
+                    xbox_install_keys(self._octets(n, limit=xboxsave.MAX_KEY_FILE))
+                else:
+                    body = json.loads(self.rfile.read(n) or b'{}') if 0 < n <= 4096 else {}
+                    if not isinstance(body, dict):
+                        raise Fail('bad_request')
+                    if body.get('forget') is True:
+                        (xbox_dir() / 'keys.json').unlink(missing_ok=True)
+                    elif body.get('fetch') is True:
+                        xbox_fetch_keys()
+                    else:
+                        raise Fail('bad_request')
+                return self._send(200, xbox_status())
+            return self._send(404, {'error': 'not_found'})
+        except xboxsave.XboxSaveError as e:
+            return self._send(409, {'error': e.code, 'detail': e.detail})
+        except Fail as e:
+            return self._send(409, {'error': e.code, 'detail': str(e.detail)})
+        except (KeyError, ValueError) as e:
+            return self._send(400, {'error': 'bad_request', 'detail': repr(e)[:300]})
+        except Exception as e:
+            return self._send(500, {'error': 'internal', 'detail': scrub(repr(e))[:300]})
+
+    def _local_only(self, token=True):
         try:                                    # only clients from SAVEGARAGE_ALLOW networks
             client = ipaddress.ip_address(self.client_address[0])
         except ValueError:
@@ -2369,17 +3203,50 @@ class H(BaseHTTPRequestHandler):
         if host not in OK_HOSTS:
             return False
         o = self.headers.get('Origin')
-        return not o or re.fullmatch(r'https?://(%s)(:\d+)?' % '|'.join(re.escape(h) for h in OK_HOSTS), o) is not None
+        if o and re.fullmatch(r'https?://(%s)(:\d+)?' % '|'.join(re.escape(h) for h in OK_HOSTS), o) is None:
+            return False
+        return not (token and TOKEN) or self._has_token()      # no desktop token set: nothing more to check
+
+    def _has_token(self):
+        """With SAVEGARAGE_TOKEN set: whether the request carries it, as the X-SaveGarage-Token header or the cookie."""
+        if not TOKEN:
+            return True
+        got = self.headers.get('X-SaveGarage-Token')
+        if got is None:
+            for part in (self.headers.get('Cookie') or '').split(';'):
+                name, _, value = part.strip().partition('=')
+                if name == COOKIE:
+                    got = value
+                    break
+        return got is not None and secrets.compare_digest(got.encode('utf-8', 'replace'), TOKEN.encode('ascii'))
+
+    def _start_session(self, given):
+        """GET /?sg_token=<token>: a desktop app opens the page with its token. Sets the session cookie and goes on to
+        the page, so the token doesn't stay in the address bar."""
+        if not self._local_only(token=False) or not secrets.compare_digest(given.encode('utf-8', 'replace'), TOKEN.encode('ascii')):
+            return self._send(403, {'error': 'forbidden'})
+        self.send_response(303)
+        self.send_header('Location', '/')
+        self.send_header('Set-Cookie', '%s=%s; Path=/; HttpOnly; SameSite=Strict' % (COOKIE, TOKEN))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
     def do_GET(self):
-        if not self._local_only():
-            return self._send(403, {'error': 'forbidden'})
         url = urlsplit(self.path)
         path = url.path
+        if TOKEN and path == '/' and 'sg_token' in parse_qs(url.query):
+            return self._start_session(parse_qs(url.query)['sg_token'][0])
+        if not self._local_only():
+            if TOKEN and not path.startswith('/api/') and self._local_only(token=False):
+                return self._send(403, raw=CLOSED_PAGE, ctype='text/html; charset=utf-8')
+            return self._send(403, {'error': 'forbidden'})
+        if path.startswith(('/api/xbox/', '/api/platform/')):
+            return self._xbox('GET', url)
         if path == '/api/local-file':
             with LOCK:
                 if (not STATE.get('localEdit') or parse_qs(url.query).get('selectionId') != [STATE['selectionId']]):
-                    return self._send(409, {'error': 'no_session'})
+                    return self._send(409, {'error': 'selection_changed'})
                 return self._send(200, raw=local_result(STATE['slots'][0]).read_bytes(), ctype='application/octet-stream')
         if path == '/api/offline-backups':
             backups = offline_backups()
@@ -2387,7 +3254,7 @@ class H(BaseHTTPRequestHandler):
             if 'backup' in query:
                 session = backups.get(query['backup'][0])
                 if session is None:
-                    return self._send(404, {'error': 'no_session'})
+                    return self._send(404, {'error': 'bad_slot'})
                 return self._send(200, {'slots': backup_slots(session)})
             return self._send(200, {'backups': sorted(backups, key=lambda key: (key.split('/')[1], key), reverse=True)})
         if path == '/api/local-library':
@@ -2395,7 +3262,7 @@ class H(BaseHTTPRequestHandler):
         if path == '/api/local-history':
             with LOCK:
                 history = snapshot_history()
-                recoveries = [{'id': recovery_key(copy), 'date': date, 'created': int(copy.stat().st_mtime)}
+                recoveries = [{'id': recovery_key(copy), 'date': date, 'created': int(recovery_made(copy))}
                                   for date in sorted(history, reverse=True) for copy in recovery_copies(history[date])]
                 return self._send(200, {'sessions': sorted(history, reverse=True), 'recoveries': recoveries,
                                             'sent': [k for k, p in history.items() if (p / 'uploaded').exists()]})
@@ -2415,18 +3282,13 @@ class H(BaseHTTPRequestHandler):
                 p = json.loads((q.get('path') or ['[]'])[0])
                 if not isinstance(p, list) or not all(isinstance(x, (str, int)) for x in p):
                     raise ValueError('bad path')
-                return self._send(200, savebrowse.node(b, int(q['section'][0], 16), p, int((q.get('offset') or ['0'])[0]), 200))
+                offset = int((q.get('offset') or ['0'])[0])
+                if offset < 0:                  # a slice from the end, not a page of members
+                    raise ValueError('bad offset')
+                return self._send(200, savebrowse.node(b, int(q['section'][0], 16), p, offset, 200))
             except Exception as e:
                 return self._send(400, {'error': 'bad_request', 'detail': repr(e)[:300]})
-        if path == '/api/vehicles':                     # Garage: vehicle records (plates, lights, condition, fuel) and stock vehicle catalog
-            slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
-            if not slot:
-                return self._send(404, {'error': 'no_slot'})
-            try:
-                import vehicle_editor
-                return self._send(200, vehicle_editor.read(slot_bytes(slot)))
-            except Exception as e:
-                return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
+
         if path == '/api/world':                        # time of day, health and armour, the characters, levels, capacities and the map
             slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
             if not slot:
@@ -2454,7 +3316,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
             # each part on its own: one a save can't show yet (an early save lacks some records) leaves the rest working
             out, errors = {}, {}
-            for key, fn in completion_readers(b):
+            for key, fn in completion_readers(b, out):
                 try:
                     out[key] = fn()
                 except Exception as e:
@@ -2469,6 +3331,27 @@ class H(BaseHTTPRequestHandler):
                 out['tasks']['skip'] = task_sources(slot)
             out['errors'] = errors
             return self._send(200, out)
+        if path == '/api/items/catalog':               # every item the Wardrobe and gear section can add (static)
+            try:
+                return self._send(200, raw=item_catalog())
+            except Exception as e:
+                return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
+        if path == '/api/items':                       # what each character of this save has of the catalogue
+            slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
+            if not slot:
+                return self._send(404, {'error': 'no_slot'})
+            try:
+                return self._send(200, slot_items(slot))
+            except Exception as e:
+                return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
+        if path == '/api/garage':                      # the Garage section: vehicles, spots, properties, the model catalogue
+            slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
+            if not slot:
+                return self._send(404, {'error': 'no_slot'})
+            try:
+                return self._send(200, raw=slot_garage(slot))
+            except Exception as e:
+                return self._send(500, {'error': 'internal', 'detail': repr(e)[:300]})
         if path in ('/api/slot', '/api/stats', '/api/research'):       # detail data for the editor
             slot = slot_by_file((parse_qs(url.query).get('file') or [''])[0]) if STATE['session'] else None
             if not slot:
@@ -2496,6 +3379,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(403, {'error': 'forbidden'})
         try:
             n = int(self.headers.get('Content-Length') or 0)
+            if urlsplit(self.path).path.startswith(('/api/xbox/', '/api/platform/')):
+                return self._xbox('POST', urlsplit(self.path), n)
             if urlsplit(self.path).path == '/api/local-open':
                 if self.headers.get_content_type() != 'application/octet-stream' or not 0 < n <= MAX_RECOVERY:
                     raise Fail('invalid_recovery_file')
@@ -2506,7 +3391,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, public_state())
             if urlsplit(self.path).path == '/api/recover-slot':
                 if STATE.get('localEdit'):
-                    raise Fail('no_session')
+                    raise Fail('selection_changed')
                 if not G.key:
                     raise Fail('not_signed_in')
                 if self.headers.get_content_type() != 'application/octet-stream' or not 0 < n <= MAX_RECOVERY:
@@ -2514,8 +3399,10 @@ class H(BaseHTTPRequestHandler):
                 query = parse_qs(urlsplit(self.path).query)
                 name = query.get('file', [''])[0]
                 selection = query.get('selectionId', [''])[0]
-                if not selection or selection != STATE.get('selectionId') or not slot_by_file(name):
-                    raise Fail('no_session')
+                if not selection or selection != STATE.get('selectionId'):
+                    raise Fail('selection_changed')
+                if not slot_by_file(name):
+                    raise Fail('bad_slot')
                 source_name = query.get('source', [''])[0]
                 if not re.fullmatch(r'SARC[0-9]{4}|memory\.dat', source_name):
                     raise Fail('invalid_recovery_file')
@@ -2534,28 +3421,31 @@ class H(BaseHTTPRequestHandler):
                 name = body.get('name')
                 slots = backup_slots(session) if session is not None else {}
                 if not isinstance(name, str) or name not in slots:
-                    raise Fail('no_session')
+                    raise Fail('bad_slot')
                 folder = 'sdimg_sce_sdmemory' if name == 'memory.dat' else 'sdimg_SAVEDATA' + name
                 with (session / 'dec' / folder / name).open('rb') as source:
                     data = source.read(MAX_RECOVERY + 1)
-                open_decrypted(name, data, slots[name])
+                open_decrypted(name, data, slots[name], platform_from_backup(session / 'dec' / folder, name, data, slots[name]))
                 return self._send(200, public_state())
             if path == '/api/local-reopen':
                 entry = next((e for e in local_edit_files() if e['id'] == body.get('id')), None)
                 if not entry:
-                    raise Fail('no_session')
+                    raise Fail('bad_slot')
                 saved = DATA / 'decrypted-edits' / entry['id'] / 'edited' / entry['name']
                 if not 0 < saved.stat().st_size <= MAX_RECOVERY:
                     raise Fail('invalid_recovery_file')
-                open_decrypted(entry['name'], saved.read_bytes())
+                kept = platform_reload(DATA / 'decrypted-edits' / entry['id'])
+                open_decrypted(entry['name'], saved.read_bytes(), (kept or {}).get('info', {}).get('title') or '', kept)
                 return self._send(200, public_state())
             if path == '/api/open-history':
                 name = body.get('session')
                 with LOCK:
                     if JOB['status'] == 'running' or STATE.get('localEdit'):
                         raise Fail('busy')
-                    if not STATE.get('console') or not isinstance(name, str) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}(?:/[0-9a-f]{24})?', name):
-                        raise Fail('no_session')
+                    if not STATE.get('console'):
+                        raise Fail('no_console')
+                    if not isinstance(name, str) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}(?:/[0-9a-f]{24})?', name):
+                        raise Fail('bad_slot')
                     if not restore_session(selected_session=name):
                         raise Fail('incomplete_backup')
                     JOB.update(id=JOB['id'] + 1, kind=None, stage=None, status='idle', progress=None,
@@ -2566,11 +3456,11 @@ class H(BaseHTTPRequestHandler):
                 close_decrypted(body.get('selectionId'))
                 return self._send(200, public_state())
             if STATE.get('localEdit'):
-                if path not in ('/api/patch', '/api/preview', '/api/stunt-edits', '/api/fog-reference',
-                                '/api/cancel', '/api/quit', '/api/network', '/api/restore'):
-                    raise Fail('no_session')
+                if path not in ('/api/patch', '/api/preview', '/api/stunt-edits', '/api/cancel', '/api/quit', '/api/network',
+                                '/api/restore', '/api/update/check', '/api/update/settings', '/api/update/restart'):
+                    raise Fail('selection_changed')
                 if path in ('/api/patch', '/api/restore') and body.get('selectionId') != STATE['selectionId']:
-                    raise Fail('no_session')
+                    raise Fail('selection_changed')
                 if path == '/api/restore':
                     with LOCK:
                         if JOB['status'] == 'running':
@@ -2579,8 +3469,8 @@ class H(BaseHTTPRequestHandler):
                         (Path(STATE['session']) / 'edited' / sl['inner']).unlink(missing_ok=True)
                         sl.update(modified=False, applied=None, changes=[])
                     return self._send(200, public_state())
-            elif path == '/api/patch' and body.get('selectionId') and body['selectionId'] != STATE.get('selectionId'):
-                raise Fail('no_session')
+            elif path in ('/api/patch', '/api/restore') and body.get('selectionId') and body['selectionId'] != STATE.get('selectionId'):
+                raise Fail('selection_changed')         # a page that shows another download (a save's file names repeat)
             if path == '/api/discover':
                 cons = discover()
                 return self._send(200, {'consoles': cons})
@@ -2592,12 +3482,14 @@ class H(BaseHTTPRequestHandler):
                     raise Fail('console_not_found')
                 with LOCK:
                     STATE['console'] = {'host': c['host'], 'name': c['name'], 'hostId': c['hostId'], 'firmware': c['firmware']}
-                    STATE.update(session=None, resumeDownload=None, users=[], slots=[], skipped=[], readyToUpload=False, user=None, entryId=None)
+                    STATE.update(session=None, resumeDownload=None, slots=[], skipped=[], users=[], readyToUpload=False, user=None, entryId=None, reuseSummary=None)
                     refresh_paired()
                     try:
                         restore_session()
                     except Exception as e:
                         log('restore skipped: %r' % e)
+                    if JOB['status'] != 'running':      # what a recovery cut short by closing Save Garage left
+                        sweep_recoveries(console_dir() / 'sessions')
                     (DATA / 'last_console.json').write_text(json.dumps({'host': c['host']}), 'utf-8')
                 return self._send(200, public_state())
             if path == '/api/network':
@@ -2609,7 +3501,7 @@ class H(BaseHTTPRequestHandler):
                 CANCEL.set(); kill_proc()
                 return self._send(200, {'ok': True})
             if path == '/api/quit':
-                if JOB['status'] == 'running' and JOB['stage'] in ('console_connected', 'transferring'):
+                if JOB['status'] == 'running' and JOB['stage'] in ('console_connected', 'transferring', 'waiting_receipts'):
                     raise Fail('busy')
                 self._send(200, {'ok': True})
                 threading.Thread(target=lambda: (time.sleep(0.3), kill_proc(), os._exit(0)), daemon=True).start()
@@ -2707,13 +3599,17 @@ class H(BaseHTTPRequestHandler):
                 results = {}
                 for t in to:
                     try:
-                        out, skipped = copyedits.translate(sb, slot_bytes(slot_by_file(t)), edits)
+                        out, skipped = copyedits.translate(sb, slot_bytes(slot_by_file(t)), edits,
+                                                           limit=savedit.AUTOSAVE_MAX if t == savedit.AUTOSAVE_FILE else None)
                         results[t] = {'edits': out, 'count': copyedits.count(out), 'skipped': skipped}
                     except money.SaveError as e:
                         results[t] = {'error': str(e) or 'copy_failed'}
                 return self._send(200, {'results': results})
-            if path == '/api/restore':
-                return self._send(200, {'job': start_job('restore', job_restore)})
+            if path == '/api/restore':                 # every save's original, or with {"slot": ...} that save's only
+                slot_file = body.get('slot')
+                if slot_file is not None and not (isinstance(slot_file, str) and slot_by_file(slot_file)):
+                    raise Fail('bad_slot')
+                return self._send(200, {'job': start_job('restore', lambda: job_restore(slot_file))})
             if path == '/api/upload':
                 to = body.get('to') if isinstance(body, dict) else None
                 if to is not None:              # another account on this PS5: the copy itself is the change
@@ -2738,10 +3634,25 @@ def already_running():
     import urllib.request
     try:
         op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with op.open('http://127.0.0.1:%d/api/state' % PORT, timeout=2) as r:
+        req = urllib.request.Request('http://127.0.0.1:%d/api/state' % PORT, headers={'X-SaveGarage-Token': TOKEN} if TOKEN else {})
+        with op.open(req, timeout=2) as r:
             return 'titles' in json.loads(r.read().decode('utf-8'))
     except Exception:
         return False
+
+
+def lifeline_watch():
+    """Exit when the desktop app that started this service has gone. With SAVEGARAGE_LIFELINE=stdin the app gives the
+    service the read end of a pipe as its standard input and keeps the other end, which closes however the app ends, a
+    crash or a force-quit included (the macOS app; the Windows app puts the service in a job object instead). The app
+    never writes to it. An update's first start inherits the same standard input, so it ends with the app too."""
+    try:
+        while os.read(0, 4096):
+            pass
+    except OSError:
+        pass
+    kill_proc()
+    os._exit(0)
 
 
 def idle_watch():
@@ -2767,7 +3678,9 @@ def main():
     print('Save Garage running: ' + url, flush=True)
     if DEV_KEY:
         print('Using the worker key in %s (development and tests only).' % garlic.DEV_KEY_ENV, flush=True)
-    if DESKTOP and (MAC or os.name == 'nt'):       # desktop builds: quit when the page has been gone a while
+    if os.environ.get('SAVEGARAGE_LIFELINE') == 'stdin':   # a desktop app owns this service: it ends with the app
+        threading.Thread(target=lifeline_watch, daemon=True).start()
+    elif DESKTOP and (MAC or os.name == 'nt'):     # desktop builds: quit when the page has been gone a while
         threading.Thread(target=idle_watch, daemon=True).start()
     if open_ui:
         webbrowser.open(url)

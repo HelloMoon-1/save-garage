@@ -30,6 +30,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -175,7 +176,9 @@ def probe(host, port):
     s.settimeout(2)
     try:
         s.connect((host, port))
-        s.sendall(('GET /api/state HTTP/1.0\r\nHost: %s:%d\r\n\r\n' % (host, port)).encode('ascii'))
+        token = os.environ.get('SAVEGARAGE_TOKEN', '')        # a desktop app's session token (engine/app.py)
+        auth = 'X-SaveGarage-Token: %s\r\n' % token if re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token) else ''
+        s.sendall(('GET /api/state HTTP/1.0\r\nHost: %s:%d\r\n%s\r\n' % (host, port, auth)).encode('ascii'))
         data = b''
         while len(data) < (8 << 20):
             b = s.recv(1 << 16)
@@ -272,6 +275,8 @@ class AppPlan:
         staged = st['_dir'] / TOP
         tops = []
         for n in sorted(set(new['top']) | set(old.get('top') or [])):
+            if updater.shell_install(layout):
+                continue                    # the desktop app's folder: the zip's launcher and README.txt stay out of it
             cur, nxt = layout.install / n, staged / n
             if os.path.isfile(cur) and os.path.isfile(nxt) and updater.hash_file(cur) == updater.hash_file(nxt):
                 continue                    # a launcher or README.txt that didn't change stays as it is

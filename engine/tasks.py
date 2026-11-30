@@ -13,10 +13,10 @@ WHERE THE LINE LIVES
     91e56ead -> 'Slam Dunk'), so titled ids are named exactly; 57 of the 95 optional ids have no title in our text dump.
   * Percentage: totalprogressmade.optionaltasks = min(100, f32(f32(f32(counter / 100) * 0.99) * 100)) (percent_for
     here; round 16). It reproduces all 15 game-written values of this row, and of the story row with type 1 + type 3
-    records; checklist.percent_for's float32(counter * 0.99) misses 2 of 15 by one float32 step (A3 57.419998). The
-    game rebuilds it from the counter when it saves (B7a: one type-2 record, counter 0, percentage 0.0). Weight 6 in
-    the 100% figure (GTABase publishes the same weights: story 50, optional 6, gangs 3, robberies and fencing 2, the
-    rest 1).
+    records; checklist.percent_for uses it too since 1.37.0 (its float32(counter * 0.99) before missed A3 57.419998 by
+    one float32 step). The game rebuilds it from the counter when it saves (B7a: one type-2 record, counter 0,
+    percentage 0.0). Weight 6 in the 100% figure (GTABase publishes the same weights: story 50, optional 6, gangs 3,
+    robberies and fencing 2, the rest 1).
   * Every completion is worth 0.99 and the cap is applied at the end (the story row is 100.0 with 103 records), so
     100 tasks give 99.0, 101 give 99.99 and 102 give 100.0 (THRESHOLD). The guides never mention it because the pool
     is far larger than 100 (below), so a 100% player passes 102 without noticing.

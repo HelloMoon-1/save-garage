@@ -6,12 +6,16 @@ checklist-collectibles2.md has the evidence in full and the PS5 test plan.
 
 THE TABLES (section e4fcc5fa, CodeSaveBlock; unchanged from collectibles.py)
   UniqueCollectibles   0xbc515b02: keys 0x2c99b768 / timestampsSec 0xa7cc5745 (int64) / stateFlags 0xcab27d5f (char)
-  InfiniteCollectibles 0xa474d047: the same three columns + foundCounts 0x69e24cfe + 0x9607f9af (0 everywhere)
-  722 and 887 entries in every save copy, same keys in the same order; unfound = all zero; found = stateFlags 5.
+  InfiniteCollectibles 0xa474d047: the same three columns + foundCounts 0x69e24cfe + turnedInCounts 0x9607f9af
+  722 and 887 entries in every save copy, same keys in the same order; unfound = all zero; found = stateFlags 5; a
+  Kenton treasure returned to him = stateFlags 7 (see KENTON). turnedInCounts is 0 in the owner's saves; the 100%
+  save (VIC) has 1 on 39 cards, all among its 55 genuinely found, with lifetimemoneyearned.soldsportscards $7,090
+  and numcollected.<3207163f> 3 (39 = 3 x 13: probably card sets turned in). Read and reported, never written.
 
 WHICH KEY IS WHICH (names are joaat of lower-case strings; '#' = members of a numbered family whose prefix is not
 cracked, grouped by inverting joaat over the numeric suffix)
-  Unique (722 keys: 430 named, bddb04f2 + 3 probable magazines, 146 in the scan family, 142 unidentified)
+  Unique (722 keys: 430 named, bddb04f2 + 3 probable magazines, 146 in the scan family, 30 Kenton treasures,
+          112 unidentified)
     basketballhoop0..99 ..................... 100  hoops (hoops.py)
     pinkflamingoslocation001a..107a (+18) ... 125  COCAINE FLAMINGOS
     streetartaholtrashloc001..112 ........... 112  Ahol Street Art (no checklist line)
@@ -32,7 +36,10 @@ cracked, grouped by inverting joaat over the numeric suffix)
                                                 5  Wyman's cars (Ultimate Edition; no checklist line)
     # 73eb3813 + %03d 001..146 .............. 146  holds the UNDERWATER DISCOVERY #046 (found at A0, 2 min before the
                                                    Ocio doubloons); the rest is not split (see REASONS)
-    142 others (48 in 15 small one-digit families, 94 un-numbered) .... not identified (the 5 playlist posters,
+    KENTON_TREASURES (30 unnamed keys) ....... 30  the treasures of Kenton's five other wrecks: stateFlags 7 in the
+                                                   owner's completed playthrough (all 30, nothing else in state 7),
+                                                   found in one dive session in VIC (stateFlags 5 there)
+    112 others (in small one-digit families and un-numbered) .. not identified (the 5 playlist posters,
                                                    6 Jason styles and ~15 magazines, books and comics are among them
                                                    or in the scan family)
   Infinite (887 entries, 886 keys)
@@ -48,6 +55,9 @@ WHAT apply() WRITES
              Both raise totalprogressmade.booksandmagazines to pct32(line + newly found, 30). No counter exists.
   cards      (proven, needs choice['card_items'] == 'skip')  as in collectibles.py: (save time, 5, 1);
              numcollected.collectiblecards and .collectibles += n; soldsportscards = 100 when all 480 are found.
+             turnedInCounts stays 0: the cards are found, not turned in. The line's row is named soldsportscards and
+             VIC turned in 39 cards for $7,090, so the game may count card sets turned in rather than cards found;
+             VIC's line is 100% after a bulk edit, so it cannot tell.
   watches    (proven, needs choice['watch_items'] == 'skip')  (save time, 5), the shape of all four game examples;
              numcollected.collectibles += n (A4 -> A5 12 -> 13, A5 -> A5as 13 -> 16 with two cards);
              totalprogressmade.styles = pct32(line + n, 70) (A4 -> A5 2.857143 -> 4.285715, A5 -> A5as -> 5.714286).
@@ -74,9 +84,18 @@ REFUSED (error code -> why; REASONS has the full text)
                              #046 is pinned and nothing in the save tells the others apart.
   waink      split_unknown   no WAiNK key is identified; probably in the same 146-key family.
   playlists  keys_unknown    the 5 posters (4 for The Sniper of La Perle, 1 for The Vault Radio) are not identified.
-  kenton     completion_unknown  no set was ever completed; what the game records for a completed set is unknown
-                             (the 1,000 test edit set fenced.doubloons = 1000 and the game's re-save A6c_as kept
-                             soldkentontreasures at 0.0, so the sale counter alone does not complete a set).
+  kenton     not_offered     read only (see KENTON): a set is found, returned to Kenton and paid for, and only part
+                             of that is in this section.
+
+KENTON (read)
+  counter     numcollected.collectiblesetscompleted/story000 (dc34099e = joaat('collectiblesetscompleted')): 6 in
+              both genuine completions (VIC, and the owner's newest playthrough in its three late saves), 0 in every
+              other save. The line is totalprogressmade.soldkentontreasures = pct32(min(n, 5), 5) in all 25 of the
+              owner's saves and VIC; the mega save has 100 with a counter of 0 (the percentage was edited).
+  items       the 30 KENTON_TREASURES at stateFlags 7 once returned (owner), the 4 N.S. del Ocio doubloon pickups
+              (foundCounts 3 + 3 + 3 + 1 = 10 of 10); Kenton's payments lifetimemoneyearned.soldkentontreasures
+              ($7,100 owner, $7,700 VIC). The 1,000 test edit (fenced.doubloons = 1000) kept the line at 0.0 after the
+              game's re-save, so the sale counter alone does not complete a set.
 
 RISK: medium for the proven writes (world pickups marked found stop spawning; card and watch items are not added),
 high for the experimental ones. Keep the backup.
@@ -89,11 +108,12 @@ SEC = 0xe4fcc5fa
 SPAWN, SCRIPT_BLOCK = 0xec2a7ce9, '$0x24d043f2'           # ScriptInitialSpawn, ScriptSaveBlock
 SPAWN_PATH = (SCRIPT_BLOCK, '$0xec2a7ce9', '$0x45a134ec', '$0xdee94c27', '$0xebeb1c7f')   # real save time (Unix s)
 K_U, K_I = fl.key('UniqueCollectibles'), fl.key('InfiniteCollectibles')
-K_KEYS, K_TIME, K_FLAGS, K_COUNT, K_X = (fl.key('keys'), fl.key('timestampsSec'), fl.key('stateFlags'),
-                                         fl.key('foundCounts'), '$0x9607f9af')
-COLS = {'U': (K_KEYS, K_TIME, K_FLAGS), 'I': (K_KEYS, K_TIME, K_FLAGS, K_COUNT, K_X)}
+K_KEYS, K_TIME, K_FLAGS, K_COUNT, K_TURNED = (fl.key('keys'), fl.key('timestampsSec'), fl.key('stateFlags'),
+                                              fl.key('foundCounts'), fl.key('turnedInCounts'))      # 9607f9af
+COLS = {'U': (K_KEYS, K_TIME, K_FLAGS), 'I': (K_KEYS, K_TIME, K_FLAGS, K_COUNT, K_TURNED)}
 N_ENTRIES = {'U': 722, 'I': 887}
 DONE = 5
+RETURNED = 7                                               # a Kenton treasure returned to him (owner's playthrough)
 TP = 'totalprogressmade'
 NC = 'numcollected'
 M32 = 0xffffffff
@@ -154,6 +174,14 @@ UNDERWATER_KNOWN = (0xe1551980,)                           # #046, found at A0 t
 DOUBLOONS_OCIO = _family(0xf69a5e42, '%d', range(0, 4))
 GOLD_DOUBLOONS = [fl.joaat('golddoubloonlocation%03d' % n) for n in range(1, 100)]
 INF303 = _family(0xd693c97f, '%03d', range(1, 304))
+# The treasures of Kenton's five other wrecks (6 sets with the N.S. del Ocio doubloons): the only entries ever in state
+# 7, all 30 of them in the owner's completed playthrough; in VIC found in one dive session (stateFlags 5 there).
+KENTON_TREASURES = (0x82c98b2b, 0x6582624d, 0xee45df9f, 0xd6057100, 0xdf7ca845, 0x97b48f8b, 0x691fe532, 0xc138c2c1,
+                    0x68e510ef, 0xad2576d1, 0xab4a4eeb, 0xa2f04a0d, 0x28b6d5cb, 0x52b83662, 0xcb19ec97, 0x74265e93,
+                    0x5e98f6be, 0x2b67b3f1, 0x52ca3266, 0x653a219b, 0x521b7e54, 0x0f8ac5dd, 0x6c8870a3, 0x2b02365a,
+                    0x4254a188, 0xa539f30a, 0x2708959b, 0x2e399177, 0x6dab17f2, 0xeed658e3)
+KENTON_SETS = ('numcollected', 'collectiblesetscompleted')  # dc34099e, story000: the KENTON SETS COMPLETED counter
+CARD_SETS_TURNED_IN = ('numcollected', 0x3207163f)          # 3 in VIC for 39 cards turned in (name not cracked)
 CARDS = [int(x, 16) for x in ''.join((
     '00f01fa2 02d39699 0343c784 048d7be0 049e23a3 050c218c 06c445b2 077e70f7 08c8f7c2 08fb3d65 092176f0 0a211716 ',
     '0ae56874 0b5e4e80 0c8425d7 0d803ab7 0da43565 0db76332 0de8779b 0ec8cc84 0f292365 0f489d54 1012f014 10154655 ',
@@ -208,7 +236,7 @@ CATEGORIES = (
     ('underwater', 'underwater', 'refused', 'split_unknown'),
     ('waink', 'waink', 'refused', 'split_unknown'),
     ('playlists', None, 'refused', 'keys_unknown'),
-    ('kenton', 'kenton', 'refused', 'completion_unknown'),
+    ('kenton', 'kenton', 'refused', 'not_offered'),
 )
 BY_CAT = {c[0]: c for c in CATEGORIES}
 WRITABLE = ('magazines', 'cards', 'watches')               # what 'all' means
@@ -232,12 +260,14 @@ REASONS = {
     'playlists': 'The playlists need 5 scanned posters (4 for The Sniper of La Perle, 1 for The Vault Radio); none of '
                  'them is identified among the unnamed keys, no poster was ever scanned in these saves, and the '
                  'percentage row is one of two unnamed rows (66d7b9dd, 69ed6abb).',
-    'kenton': 'No Kenton set was ever completed in these saves, so what the game records for a completed set is unknown. '
-              'The line is totalprogressmade.soldkentontreasures (a sale: lifetimemoneyearned.soldkentontreasures, '
-              '"Return <wreck> items to Kenton"); the doubloon sale counter is not it (the 1,000 test edit set '
-              'fenced.doubloons = 1000 and the game re-saved with the line still 0.0). The 30 treasures of the other wrecks '
-              'are inventory items never held in any save (catalog state 0), and only one wreck\'s pickups (the 4 N.S. del '
-              'Ocio doubloon pickups, 9 of 10 doubloons) are identified.',
+    'kenton': 'Read only. Two genuine completions show what a finished set leaves: '
+              'numcollected.collectiblesetscompleted counts the sets (6 in both; the line is '
+              'totalprogressmade.soldkentontreasures = pct32(min(n, 5), 5)), the 30 treasures of the five other wrecks '
+              'sit at stateFlags 7 once returned, the 4 N.S. del Ocio doubloon pickups hold all 10 doubloons, and Kenton '
+              'pays for them (lifetimemoneyearned.soldkentontreasures, $7,100 and $7,700). A set is found, handed over '
+              'and paid for in play; writing the counter and the table alone would leave the rest of it behind, and the '
+              'doubloon sale counter is not it (the 1,000 test edit set fenced.doubloons = 1000 and the game re-saved '
+              'with the line still 0.0).',
 }
 LINE_SETS = {'magazines': ('magazines', 'bookswaps'), 'styles': ('watches', 'magazinestyles')}
 LINE_LABELS = {'magazines': 'Magazines, books & comics, part of 100% completion',
@@ -267,7 +297,7 @@ def _tables(t):
 
 
 def _entry(tabs, name, i):
-    """(timestamp, flags[, foundCount, 0x9607f9af]) of entry i."""
+    """(timestamp, flags[, foundCount, turnedInCount]) of entry i."""
     return tuple(int(tabs[name]['cols'][c][1][i]) for c in COLS[name][1:])
 
 
@@ -325,7 +355,7 @@ def _universe(cat):
 def _known_sets():
     u = (set(HOOPS) | set(AHOL) | set(FLAMINGOS.values()) | set(MAGAZINES.values()) | set(MAGAZINE_UNNAMED.values()) |
          set(MAGAZINE_PROBABLE) | set(BOOKSWAPS.values()) | set(WATCHES.values()) | set(MAGSTYLES.values()) |
-         set(WYMAN.values()) | set(SCAN146))
+         set(WYMAN.values()) | set(SCAN146) | set(KENTON_TREASURES))
     i = set(CARDS) | set(DOUBLOONS_OCIO) | set(GOLD_DOUBLOONS) | set(INF303)
     return u, i
 
@@ -354,10 +384,13 @@ def read(b):
     cat('bookswaps', 'MAGAZINES, BOOKS & COMICS FOUND (book swaps)', len(BOOKSWAPS), fb, _line(st, 'magazines'),
         {'names': 'collectiblelibrarybook001..007', 'gameTotal': 7})
     cf = _found(tabs, I, CARDS)
-    counts = [_entry(tabs, I, tabs[I]['pos'][k][0])[2] for k in CARDS if k in tabs[I]['pos']]
+    card_e = [_entry(tabs, I, tabs[I]['pos'][k][0]) for k in CARDS if k in tabs[I]['pos']]
     cat('cards', 'COLLECTIBLE CARD SETS FOUND', len(CARDS), cf, _line(st, 'cardsets'),
-        {'foundCountSum': sum(counts), 'counter': st.value(NC, 'collectiblecards'),
+        {'foundCountSum': sum(e[2] for e in card_e), 'counter': st.value(NC, 'collectiblecards'),
          'counterMatches': st.value(NC, 'collectiblecards') == cf[0], 'sets': 18, 'needed': 15,
+         'turnedIn': sum(1 for e in card_e if e[3]), 'turnedInSum': sum(e[3] for e in card_e),
+         'setsTurnedIn': st.value(*CARD_SETS_TURNED_IN),
+         'soldDollars': st.value('lifetimemoneyearned', 'soldsportscards'),
          'needs': "choice['card_items'] = 'skip' (card items are not added to the inventory)"})
     fw = _found(tabs, U, WATCHES.values())
     cat('watches', 'DISCOVERED STYLES (luxury watches)', len(WATCHES), fw, _line(st, 'styles'),
@@ -377,9 +410,20 @@ def read(b):
         {'label': 'UNIQUE PLAYLISTS COMPLETED', 'of': 2, 'percentRowCandidates': _unnamed_pct(st)},
         {'identified': 0, 'posters': {'The Sniper of La Perle': 4, 'The Vault Radio': 1}})
     dbl = [_entry(tabs, I, tabs[I]['pos'][k][0]) for k in DOUBLOONS_OCIO]
-    cat('kenton', 'KENTON SETS COMPLETED', 7, (0, 0, 0), _line(st, 'kenton'),
-        {'doubloonPickupsOcio': {'entries': 4, 'found': sum(1 for e in dbl if e[1] == DONE),
-                                 'doubloons': sum(e[2] for e in dbl), 'of': 10}, 'needed': 5})
+    tre = [_entry(tabs, U, tabs[U]['pos'][k][0]) for k in KENTON_TREASURES if k in tabs[U]['pos']]
+    kl, sets = _line(st, 'kenton'), st.value(*KENTON_SETS)
+    t_found = sum(1 for e in tre if e[1] in (DONE, RETURNED)) + sum(1 for e in dbl if e[1] == DONE)
+    t_other = sum(1 for e in tre if e[1] not in (0, DONE, RETURNED)) + sum(1 for e in dbl if e[1] not in (0, DONE))
+    cat('kenton', 'KENTON SETS COMPLETED', len(KENTON_TREASURES) + len(DOUBLOONS_OCIO),
+        (t_found, t_other, len(KENTON_TREASURES) - len(tre)), kl,
+        {'counter': sets, 'counterRow': 'numcollected.collectiblesetscompleted',
+         'counterMatches': None if sets is None or kl['percent'] is None
+         else abs(fl.pct32(sets, kl['of']) - kl['percent']) <= 2e-6,
+         'treasures': {'entries': len(KENTON_TREASURES), 'found': sum(1 for e in tre if e[1] in (DONE, RETURNED)),
+                       'returned': sum(1 for e in tre if e[1] == RETURNED)},
+         'doubloonPickupsOcio': {'entries': 4, 'found': sum(1 for e in dbl if e[1] == DONE),
+                                 'doubloons': sum(e[2] for e in dbl), 'of': 10},
+         'soldDollars': st.value('lifetimemoneyearned', 'soldkentontreasures'), 'sets': 6, 'needed': 5})
     gd = [_entry(tabs, I, tabs[I]['pos'][k][0]) for k in GOLD_DOUBLOONS]
     other = {
         'hoops': {'entries': 100, 'found': _found(tabs, U, HOOPS)[0], 'module': 'hoops'},
@@ -402,11 +446,15 @@ def read(b):
                       'styles': {'identifiedFound': styles_found, 'line': _line(st, 'styles')}},
             'tables': {'unique': N_ENTRIES['U'], 'infinite': N_ENTRIES['I'], 'infiniteKeys': len(tabs[I]['pos']),
                        'unidentifiedUnique': len(unk_u), 'unidentifiedInfinite': len(unk_i), 'unidentifiedFound': found_unk,
-                       'unidentifiedFoundKeys': found_unk_keys},
+                       'unidentifiedFoundKeys': found_unk_keys,
+                       'turnedIn': sum(1 for i in range(N_ENTRIES['I']) if _entry(tabs, I, i)[3])},
             'possible': [c['key'] for c in cats if c['state'] == 'proven' and c['found'] < c['entries']],
             'risk': 'medium',
             'notes': ['Proven: magazines (9 of 34), cards (480), luxury watches (34; garments not added). Experimental: '
                       'book swaps (7), magazine styles (39), flamingos (125). Refused: underwater, WAiNK, playlists, Kenton.',
+                      'Kenton is read only: its counter (collectible sets completed), the 30 treasures and the doubloons.',
+                      'Cards a player turned in (turnedIn) are reported; the card-set percentage may follow sets '
+                      'turned in rather than cards found, which no save settles.',
                       'DISCOVERED STYLES reaches 70 / 70 only with the watches and the experimental magazine styles (73 keys).',
                       'Marking pickups found may stop them spawning in the world; keep the backup.']}
 
@@ -525,6 +573,7 @@ def apply(b, choice=None):
         else:
             new = {K_TIME: now, K_FLAGS: DONE, K_COUNT: 1}
         marked[c] = _mark(tabs, table, sels[c], new, edits, log, c)
+        # turnedInCounts is never written: only untouched (all-zero) entries are marked, so it stays the 0 it was
         entry = [new[K_TIME], DONE] + ([1, 0] if table == 'I' else [])
         item = {'what': c, 'marked': marked[c], 'entry': entry}
         if BY_CAT[c][2] == 'experimental':

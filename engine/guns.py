@@ -41,8 +41,10 @@ CHECKED BEFORE AND AFTER (refused with FeatureError, nothing written)
   guns_layout: the inventory isn't shaped as above (InventoryId, list columns and their order, equal column lengths,
     one character root with one weapon container, a sorted OwnedWeaponsHistory).
   inventory_damaged: the save already breaks a rule the game keeps (a Guid used twice, Items not listing every row
-    exactly once, a parent index that dangles, a ParentGuids entry with no child): the "Slam Dunk" case.
-  item_limit: Items would pass ITEM_LIMIT - ITEM_RESERVE (4,095 less the 300 always left free, as in money.py).
+    exactly once, a parent index that dangles, a ParentGuids entry with no child): the "Slam Dunk" case. An inventory
+    with more Items entries than money.ITEM_LIMIT (4,095) isn't damaged, only over the usual size: the game itself
+    wrote 4,422 for one character.
+  item_limit: Items would pass money.ITEM_MAX (4,422, the most the game is known to have written for one character).
   not_offered: a gun that can't be added to that character. bad_request: a choice that isn't understood.
   verify_failed: the result isn't the old inventory plus exactly the new rows.
 
@@ -80,7 +82,7 @@ ROOT_SLOT = {'lucia': J('slotid_character_0'), 'jason': J('slotid_character_1')}
 CONTAINER, CONTAINER_SLOT = J('weapon_container'), J('slotid_weapon_container')
 OWNED_SLOT, UNOWNED_SLOT, AMMO_SLOT = J('slotid_owned_weapons_0'), J('slotid_unowned_weapons_0'), J('slotid_ammo')
 OFFERED = {'lucia': gundata.LUCIA, 'jason': gundata.JASON}
-ITEM_LIMIT, ITEM_RESERVE = money.ITEM_LIMIT, money.ITEM_RESERVE
+ITEM_LIMIT, ITEM_RESERVE, ITEM_MAX = money.ITEM_LIMIT, money.ITEM_RESERVE, money.ITEM_MAX
 _HEX = re.compile(r'(?:0x)?([0-9a-fA-F]{8})')
 _HIST = re.compile(r'0x[0-9a-f]{8}')
 
@@ -150,7 +152,7 @@ def _view(inv, who):
     guids = [r['guid'] for r in rows]
     if len(set(guids)) != len(guids) or len(set(parents)) != len(parents):
         raise fl.FeatureError('inventory_damaged')
-    if len(items) > ITEM_LIMIT or Counter(items) != Counter((r['pos'] << 4) | r['list'] for r in rows):
+    if Counter(items) != Counter((r['pos'] << 4) | r['list'] for r in rows):   # a long Items array is over the usual size, not damage
         raise fl.FeatureError('inventory_damaged')
     known = set(guids)
     used = Counter()
@@ -225,7 +227,7 @@ def read(b):
             chars.append(c)
             continue
         c['items'] = len(view['items'])
-        c['itemsFree'] = max(0, ITEM_LIMIT - ITEM_RESERVE - len(view['items']))
+        c['itemsFree'] = max(0, ITEM_MAX - len(view['items']))
         for spec in OFFERED[who]:
             label, kind = _label(spec)
             entry = {'id': fl.hexid(J(spec)), 'name': spec, 'label': label, 'kind': kind, 'rows': rows_of(spec),
@@ -234,7 +236,7 @@ def read(b):
             state = _state(spec, view)
             c['offered' if state == 'can_add' else 'owned' if state == 'owned' else 'left'].append(entry)
         chars.append(c)
-    return {'feature': FEATURE, 'characters': chars, 'itemLimit': ITEM_LIMIT, 'itemReserve': ITEM_RESERVE,
+    return {'feature': FEATURE, 'characters': chars, 'itemLimit': ITEM_LIMIT, 'itemReserve': ITEM_RESERVE, 'itemMax': ITEM_MAX,
             'notOffered': {who: [dict(zip(('label', 'kind'), _label(sp)), id=fl.hexid(J(sp))) for sp in gundata.NOT_OFFERED[who]]
                            for who, _, _ in CHARACTERS},
             'risk': 'experimental'}
@@ -425,7 +427,7 @@ def apply(b, choice):
                 add.append(spec)
         if not add:
             continue
-        if len(view['items']) + sum(rows_of(sp) for sp in add) > ITEM_LIMIT - ITEM_RESERVE:
+        if len(view['items']) + sum(rows_of(sp) for sp in add) > ITEM_MAX:
             raise fl.FeatureError('item_limit')
         plan[who] = (view, add)
     if not plan:

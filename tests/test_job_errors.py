@@ -1,0 +1,127 @@
+"""How a job that fails ends (pull request #38): an unexpected error leaves its whole traceback in the job log,
+scrubbed as every log entry is, and a GarlicSaves outage (an HTTP 5xx) ends it with garlic_unavailable."""
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
+import app
+import garlic
+
+
+def run_job(fn, kind='patch'):
+    """Start a job that runs fn and wait for it to end: app.JOB as it ended."""
+    app.start_job(kind, fn)
+    deadline = time.time() + 10
+    while app.JOB['status'] == 'running' and time.time() < deadline:
+        time.sleep(0.01)
+    return app.JOB
+
+
+class FullTraceback(unittest.TestCase):
+    def test_every_frame_and_the_whole_text_scrubbed(self):
+        where = str(app.DATA / 'consoles' / 'C0151B94DE35' / 'sessions')
+        text = 'cannot read %s/x %s' % (where, 'y' * 700)
+
+        def frame(n):                   # two lines in turn: a traceback shortens a line repeated more than three times
+            if n == 0:
+                raise ValueError(text)
+            if n % 2:
+                frame(n - 1)
+            else:
+                frame(n - 1)
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'):
+            job = run_job(lambda: frame(30))
+            entry = job['log'][-1]['m']
+            self.assertEqual((job['status'], job['error']['code']), ('error', 'internal'))
+        self.assertTrue(entry.startswith('Traceback (most recent call last):'), entry[:80])
+        self.assertEqual(entry.count(', in frame'), 31)                    # every frame, the first one too
+        self.assertTrue(entry.replace(os.sep, '/').endswith('cannot read <data>/consoles/<console>/sessions/x ' + 'y' * 700), entry[-80:])
+        self.assertNotIn(str(app.DATA), entry)
+        if len(app.HOME) > 3:
+            self.assertNotIn(app.HOME, entry)
+
+    def test_a_very_long_text_is_cut(self):
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'):
+            job = run_job(lambda: (_ for _ in ()).throw(ValueError('z' * 50000)))
+            entry = job['log'][-1]['m']
+        self.assertIn('Traceback (most recent call last):', entry)
+        self.assertLess(len(entry), app.TRACE_PART + 1000)
+        self.assertTrue(entry.endswith('z…'))
+
+
+class Answers:
+    """Stands in for curl: each request gets the next (HTTP status, body) of answers; the last one is kept for the rest."""
+    def __init__(self, *answers):
+        self.answers, self.asked = list(answers), 0
+
+    def __call__(self, args, **kw):
+        self.asked += 1
+        status, body = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if '-o' in args:                    # a result download: the body goes to the file
+            Path(args[args.index('-o') + 1]).write_bytes(body)
+        return status, {'content-type': 'text/html' if body[:1] == b'<' else 'application/json'}, body
+
+
+DOWN = (503, b'<html>Service Unavailable</html>')
+
+
+class Outage(unittest.TestCase):
+    def setUp(self):
+        self.g = garlic.Garlic('https://garlic.invalid', 'k' * 32, '')
+        clock = patch.object(garlic, 'time', SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=lambda s: None))
+        clock.start()                       # garlic's waits between tries take no time here
+        self.addCleanup(clock.stop)
+
+    def answers(self, *a):
+        curl = Answers(*a)
+        self.g._curl = curl
+        return curl
+
+    def test_a_5xx_is_unavailable(self):
+        for status, body in (DOWN, (500, b'{"error": "boom"}'), (522, b'')):
+            self.answers((status, body))
+            with self.assertRaises(garlic.Unavailable) as e:
+                self.g._json(['https://garlic.invalid/api/v1/jobs/1'])
+            self.assertEqual((e.exception.status, str(e.exception)), (status, 'GarlicSaves is unavailable (HTTP %d)' % status))
+        self.answers((429, b'{}'))
+        self.assertRaises(garlic.RateLimited, self.g._json, ['x'])         # a refusal stays a refusal
+
+    def test_a_job_is_sent_again_and_then_given_up(self):
+        self.answers(DOWN, (200, b'{"job_id": "j1"}'))
+        self.assertEqual(self.g._submit({'operation': 'decrypt'}, __file__, 'f'), 'j1')
+        curl = self.answers(DOWN)
+        self.assertRaises(garlic.Unavailable, self.g._submit, {'operation': 'decrypt'}, __file__, 'f')
+        self.assertEqual(curl.asked, garlic.DOWN_TRIES)
+
+    def test_a_running_job_is_asked_about_again_and_then_given_up(self):
+        self.answers(*[DOWN] * (garlic.DOWN_TRIES - 1) + [(200, b'{"status": "done"}')])
+        self.assertEqual(self.g._wait('j1')['status'], 'done')
+        curl = self.answers(DOWN)
+        self.assertRaises(garlic.Unavailable, self.g._wait, 'j1')
+        self.assertEqual(curl.asked, garlic.DOWN_TRIES)
+
+    def test_a_result_that_cannot_be_fetched(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'result.zip'
+            self.answers((504, b'<html>Gateway Timeout</html>'))
+            self.assertRaises(garlic.Unavailable, self.g._result, 'j1', str(out))
+            self.assertFalse(out.exists())
+
+    def test_the_job_ends_with_garlic_unavailable(self):
+        def decrypt():
+            raise garlic.Unavailable(502)
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'):
+            job = run_job(decrypt, 'download')
+            self.assertEqual((job['status'], job['error']), ('error', {'code': 'garlic_unavailable',
+                                                                        'detail': 'GarlicSaves is unavailable (HTTP 502)'}))
+            self.assertNotIn('Traceback', ''.join(x['m'] for x in job['log']))
+
+
+if __name__ == '__main__':
+    unittest.main()

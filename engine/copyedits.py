@@ -11,17 +11,30 @@ somewhere else in another save, so each edit is matched by what it is, not where
   * stats: the same stat (its base, qualifier and owner hashes), set to the same value.
   * World and Completion choices ("12:00", "full", "all", a level) and guns the other save can still take (by id) are
     copied as they are; a part that save can't take is left out.
+  * items (the Wardrobe and gear section): the entries that save can still take; what its character has already is
+    dropped, and an entry it refuses (a part for a gun it hasn't got, say) is left out with the reason.
+  * consumables (the Ammo tab): the consumables that save's characters have fewer of than the most; the ones they carry
+    in full there are dropped, and a character whose inventory that save can't change is left out with the reason.
+  * outfits (the Wardrobe's Saved outfits): the outfits whose slot is empty in that save; one it has already is dropped,
+    one whose slot holds another outfit there is left out (slot_in_use), and all of them when that save can't take any.
+  * garage (the Garage section): the cars, edition cars and properties, never a spot: a spot belongs to one save's
+    garages, so each car goes to the first free spot of the other save's garages (garage.py picks it). A property or an
+    edition car that save has, and a car whose model it has, are dropped, as garage.py would skip them. Experimental
+    stays on only for a property that needs it (a safehouse's parking spot isn't copied). Plate changes (plates) name
+    one save's own cars by their record ids, so they aren't copied; a car added with a plate of its own keeps it.
   * Save data browser edits (raw) are not copied: they name one save's own structure.
 
-Before returning, each save's edits are applied to a copy of it (savedit.apply, nothing written). If that fails, every
-part is tried on its own and the parts that fail are left out, each with the reason.
+Before returning, each save's edits are applied to a copy of it (savedit.apply, nothing written), and for the Autosave
+the result must stay within savedit.AUTOSAVE_MAX (autosave_too_big). If that fails, every part is tried on its own and the
+parts that fail are left out, each with the reason.
 """
 import copy
+from collections import Counter
 
 import money
 import savedit
 
-PARTS = ('money', 'ammo', 'stats', 'world', 'completion', 'guns')
+PARTS = ('money', 'ammo', 'stats', 'world', 'completion', 'guns', 'items', 'consumables', 'outfits', 'garage')
 
 
 def _stat_index(b):
@@ -87,6 +100,7 @@ def _stats(src, dst, changes, skipped):
         return []
     sg, st, _ = _stat_index(src)
     dg, dt, dw = _stat_index(dst)
+    prot = savedit.money_bases(dt['base'])          # the money stats are found by name, as money.py finds them
     out = []
     for ch in changes:
         g, r = ch.get('group'), int(ch.get('row', -1))
@@ -100,7 +114,7 @@ def _stats(src, dst, changes, skipped):
             skipped.append({'part': 'stats', 'label': _label(ch, 'Stat'), 'why': 'not_in_save'})
             continue
         D = dg[g]
-        if savedit.is_protected(g, D['base'][dr]):
+        if savedit.is_protected(g, D['base'][dr], prot):
             continue
         if savedit._same(D['type'], D['value'][dr], savedit.coerce(D['type'], ch['newValue'])):
             continue
@@ -125,10 +139,116 @@ def _guns(dst, choice, skipped):
     return out
 
 
-def _try(dst, edits):
-    """None when savedit.apply takes these edits on that save, else the refusal's code."""
+def _items(dst, choice, skipped):
+    """The entries of an items choice that save can still take."""
+    if not choice:
+        return {}
+    import items
     try:
-        savedit.apply(dst, edits)
+        entries, res = items.classify(dst, choice)
+    except money.SaveError as e:
+        skipped.append({'part': 'items', 'label': 'Items', 'why': str(e) or 'refused'})
+        return {}
+    keep = [{'owner': w, 'item': '%08x' % i, **({'gun': '%08x' % g} if g is not None else {})}
+            for (w, i, g), r in zip(entries, res) if r == 'add']
+    for why, n in sorted(Counter(r for r in res if r not in ('add', 'has')).items()):
+        skipped.append({'part': 'items', 'label': 'Items', 'why': why, 'count': n})
+    return {'add': keep} if keep else {}
+
+
+def _consumables(dst, choice, skipped):
+    """A consumables choice as that save can take it: per character, the consumables it has fewer of than the most there
+    ('all' as those ids); the ones it carries in full are dropped, as consumables.py would leave them."""
+    if not choice:
+        return {}
+    import consumables
+    if not isinstance(choice, dict):
+        skipped.append({'part': 'consumables', 'label': 'Consumables', 'why': 'bad_request'})
+        return {}
+    out = {}
+    for c in consumables.read(dst)['characters']:
+        want = choice.get(c['key'])
+        if not want:
+            continue
+        if c['problem']:
+            skipped.append({'part': 'consumables', 'label': 'Consumables (%s)' % c['name'], 'why': c['problem']})
+            continue
+        ids = None if want == 'all' else {str(x).lower().replace('0x', '') for x in want} if isinstance(want, list) else set()
+        keep = [x['id'] for x in c['consumables'] if x['state'] in ('add', 'raise') and (ids is None or x['id'] in ids)]
+        if keep:
+            out[c['key']] = keep
+    return out
+
+
+def _outfits(dst, choice, skipped):
+    """An outfits choice as that save can take it: per character, the outfits whose slot is empty there ('all' as those
+    ids); one it has already is dropped, one whose slot holds another outfit is left out with the reason."""
+    if not choice:
+        return {}
+    import outfits
+    try:
+        entries, res = outfits.classify(dst, choice)
+    except money.SaveError as e:
+        skipped.append({'part': 'outfits', 'label': 'Saved outfits', 'why': str(e) or 'refused'})
+        return {}
+    out = {}
+    for (who, oid), r in zip(entries, res):
+        if r == 'add':
+            out.setdefault(who, []).append(oid)
+    for (who, why), n in sorted(Counter((w, r) for (w, _), r in zip(entries, res) if r not in ('add', 'has')).items()):
+        skipped.append({'part': 'outfits', 'label': 'Saved outfits (%s)' % who.capitalize(), 'why': why, 'count': n})
+    return out
+
+
+def _garage(dst, choice, skipped):
+    """A garage choice as that save can take it: every add without its spot (spots are one save's own), and without
+    what that save has already (a property, an edition car, a car of a model it has, which garage.py would skip)."""
+    if not choice:
+        return {}
+    import garage
+    if not isinstance(choice, dict):
+        skipped.append({'part': 'garage', 'label': 'Garage', 'why': 'bad_request'})
+        return {}
+    r = garage.read(dst)
+    if r['problem']:
+        skipped.append({'part': 'garage', 'label': 'Garage', 'why': r['problem']})
+        return {}
+    have_props = {p['id'] for p in r['properties'] if p['owned']}
+    exp_props = {p['id'] for p in r['properties'] if p['experimental']}
+    have_models = {c['model'] for c in r['catalogue'] if c['owned']}
+    have_editions = {e['model'] for e in r['editionCars'] if e['owned']}
+    hexid = lambda x: ('%08x' % x) if isinstance(x, int) else str(x).lower().replace('0x', '')
+    give = []
+    for x in ((choice.get('properties') or {}).get('give') or []):
+        pid = hexid(x)
+        if pid not in have_props and pid not in give:
+            give.append(pid)
+    adds = []
+    for a in choice.get('add') or []:
+        if not isinstance(a, dict) or 'model' not in a:
+            continue
+        a = {k: v for k, v in a.items() if k != 'spot'}
+        m = hexid(a['model'])
+        if m in (have_editions if a.get('edition') else have_models):
+            continue                                            # that save has it: garage.py would skip it (as items do)
+        adds.append(a)
+    out = {}
+    if adds:
+        out['add'] = adds
+    if give:
+        out['properties'] = dict(choice.get('properties') or {}, give=give)
+    if out and any(p in exp_props for p in give):
+        out['experimental'] = True
+    return out
+
+
+def _try(dst, edits, limit=None):
+    """None when savedit.apply takes these edits on that save (and the result stays within `limit` bytes), else the
+    refusal's code."""
+    try:
+        out, _ = savedit.apply(dst, edits)
+        if limit is not None and len(out) > limit:
+            return 'autosave_too_big'
         return None
     except money.SaveError as e:
         return str(e) or 'refused'
@@ -136,9 +256,10 @@ def _try(dst, edits):
         return type(e).__name__
 
 
-def translate(src, dst, edits):
+def translate(src, dst, edits, limit=None):
     """edits as /api/patch takes them, made on the save `src` (bytes) -> (the same edits for the save `dst`, skipped).
-    skipped: [{part, label, why}] for each edit or part left out."""
+    skipped: [{part, label, why}] for each edit or part left out. limit: the most bytes the result may have (the Autosave's
+    savedit.AUTOSAVE_MAX), or None."""
     skipped = []
     out = {'money': _money(src, dst, edits.get('money'), skipped),
            'ammo': _ammo(src, dst, edits.get('ammo'), skipped),
@@ -150,15 +271,31 @@ def translate(src, dst, edits):
     g = _guns(dst, edits.get('guns'), skipped)
     if g:
         out['guns'] = g
+    it = _items(dst, edits.get('items'), skipped)
+    if it:
+        out['items'] = it
+    co = _consumables(dst, edits.get('consumables'), skipped)
+    if co:
+        out['consumables'] = co
+    of = _outfits(dst, edits.get('outfits'), skipped)
+    if of:
+        out['outfits'] = of
+    ga = _garage(dst, edits.get('garage'), skipped)
+    if ga:
+        out['garage'] = ga
     for c in edits.get('raw') or []:
         skipped.append({'part': 'raw', 'label': _label(c, 'Save data'), 'why': 'raw'})
-    if _try(dst, out) is None:
+    if _try(dst, out, limit) is None:
         return out, skipped
     # something doesn't fit that save: try each part on its own and leave out the ones it refuses
     pieces = [('money', i) for i in range(len(out['money']))] + [('ammo', i) for i in range(len(out['ammo']))]
     pieces += [('stats', None)] if out['stats'] else []
     pieces += [('world', k) for k in (out.get('world') or {})] + [('completion', k) for k in (out.get('completion') or {})]
     pieces += [('guns', None)] if out.get('guns') else []
+    pieces += [('items', None)] if out.get('items') else []
+    pieces += [('consumables', None)] if out.get('consumables') else []
+    pieces += [('outfits', None)] if out.get('outfits') else []
+    pieces += [('garage', None)] if out.get('garage') else []
     bad = []
     for part, k in pieces:
         if part in ('money', 'ammo'):
@@ -167,7 +304,7 @@ def translate(src, dst, edits):
             one = {part: {k: out[part][k]}}
         else:
             one = {part: out[part]}
-        why = _try(dst, one)
+        why = _try(dst, one, limit)
         if why:
             bad.append((part, k, why))
     for part, k, why in sorted(bad, key=lambda x: (x[0], -(x[1] if isinstance(x[1], int) else 0))):
@@ -178,12 +315,12 @@ def translate(src, dst, edits):
             out[part].pop(k, None)
             skipped.append({'part': part, 'label': k, 'why': why})
         else:
-            out.pop(part, None) if part == 'guns' else out.__setitem__(part, [])
+            out.pop(part, None) if part in ('guns', 'items', 'consumables', 'outfits', 'garage') else out.__setitem__(part, [])
             skipped.append({'part': part, 'label': part, 'why': why})
     for part in ('world', 'completion'):
         if part in out and not out[part]:
             out.pop(part)
-    if _try(dst, out) is not None:
+    if _try(dst, out, limit) is not None:
         raise money.SaveError('copy_failed')
     return out, skipped
 
@@ -196,4 +333,9 @@ def count(edits):
             len(v or {}) if k in ('lucia', 'jason') and isinstance(v, dict) else 1
     n += len(edits.get('completion') or {})
     n += sum(len(v or []) for v in (edits.get('guns') or {}).values())
+    n += len((edits.get('items') or {}).get('add') or [])
+    n += sum(len(v) for v in (edits.get('consumables') or {}).values() if isinstance(v, list))
+    n += sum(len(v) for v in (edits.get('outfits') or {}).values() if isinstance(v, list))
+    ga = edits.get('garage') or {}
+    n += len(ga.get('add') or []) + len((ga.get('properties') or {}).get('give') or []) + len(ga.get('plates') or [])
     return n

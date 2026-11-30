@@ -18,6 +18,12 @@ from poc.dt_psk_client import command_header, derive_keys, recv_exact, recv_reco
 SRCH = b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030000\n"
 LAUNCH4 = b"LAUNCH4 * HTTP/1.1\ndevice-discovery-protocol-version:00030000\n"
 
+# User registry values (0xB5) a destination PS5 can ask the source for that the transfer metadata doesn't hold, as
+# (key, type, size). The download reads them from the PS5 for each of its users. 0x8c0 (a 3-byte text) is asked by a PS5
+# that takes only accounts from Japan, which finds nothing to transfer while it is empty (GitHub issue #43).
+ACCOUNT_REGISTRY = ((0x8C0, 1, 3),)
+USER_REGISTRY_RECORD = 0x35525547   # "GUR5"
+
 
 def launch_console(host, skip_launch=False):
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -135,6 +141,25 @@ def download_metadata(channel, output):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(metadata)
     print(f"[metadata] {len(metadata)} bytes -> {destination}")
+
+
+def read_user_registry(channel, user_id, key, value_type, size):
+    """Ask the source console for one of a user's registry values (0xB5), the way a destination PS5 asks it. The answer
+    is an empty 0xB5 response, a GUR5 record repeating the request, then the value. None when the console declines."""
+    sub = channel.request(0xB5, struct.pack("<IIIIQ", user_id, key, value_type, 0, size))
+    result, body = channel.response(0xB5, sub)
+    if result != 0:
+        return None
+    if body:
+        raise ValueError(f"unexpected {len(body)}-byte 0xB5 response body")
+    record = recv_record(channel.sock, channel.recv_key, channel.recv_nonce, channel.recv_sequence)
+    channel.recv_sequence += 1
+    if len(record) != 24 or record[:16] != struct.pack("<IIII", USER_REGISTRY_RECORD, user_id, key, value_type):
+        raise ValueError(f"unexpected GUR5 record: {len(record)} bytes")
+    value_size = struct.unpack_from("<Q", record, 16)[0]
+    if value_size > 0x1000:
+        raise ValueError(f"registry value too large: {value_size} bytes")
+    return channel.recv_body(value_size)
 
 
 def download_entry(channel, entry_id, output, package_only=False, on_bytes=None):

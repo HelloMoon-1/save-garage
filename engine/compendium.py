@@ -10,8 +10,12 @@ SECTION dbf71c51 = DiscoverableMemoryData[7], one entry per DiscoverableType 0..
 WHAT IT CHANGES
   * Appends the missing hashes to NameHashes of the type and the same number of flag values to Flags.
   * Stats 0635cbd9 (owner story000), by the number of entries added:
-      animals:  studied.animals and studied.<4fa68fa3> (+n each; equal in every save) and
-                totalprogressmade.animalsdiscovered = float32(animals / 100) * 100      ('ANIMALS x / 100')
+      animals:  studied.animals (+n) and studied.<4fa68fa3> (+n, never past 232), and
+                totalprogressmade.animalsdiscovered = float32(animals / 100) * 100      ('ANIMALS x / 100').
+                The two counters are equal in all of the owner's saves but not in a complete one: 255 and 232 in the
+                100% save (VIC) and the mega save. 232 is the sum of the compendium's tabs (see EVIDENCE), so
+                <4fa68fa3> is most likely the count the compendium shows, and studied.animals also counts the
+                discoveries no tab shows (VIC lists 279 animals: the 245 discoverable_name_* and 34 others).
       weapons:  studied.weapons (+standard +variants), studied.<8dc8c123> (+standard) and
                 totalprogressmade.weaponsdiscovered = float32(min(standard, 50) / 50) * 100 ('STANDARD ISSUE WEAPONS x / 50')
       vehicles: studied.vehicles and studied.<2b12592f> (+base models) and
@@ -42,7 +46,8 @@ EVIDENCE FOR THE LISTS AND COUNTERS (15 game-written saves, two playthroughs)
 
 LIMITS / NOT SHIPPABLE WITHOUT A CONSOLE TEST
   * Vehicles: 44 per-category counters studied.<category> (one per CARS/SERVICE/STANDOUT page, BIKES, WATERCRAFT,
-    AIRCRAFT; their sum equals studied.vehicles in every save) can't be kept in step, because which page a model
+    AIRCRAFT; their sum equals studied.vehicles in the first two playthroughs' saves, though not in every save) can't
+    be kept in step here, because which page a model
     belongs to is not in the save or in any local data. The 283 <model>_base_spec models also differ from the
     compendium's own list (e.g. 30 boats in stats against 28 on WATERCRAFT). apply() refuses vehicles unless
     choice['unverified_ok'] is true, and then logs that the category counters were not updated.
@@ -69,6 +74,7 @@ C_ANIMALS, C_ANIMALS2 = 'animals', 0x4fa68fa3
 C_VEHICLES, C_BASE = 'vehicles', 0x2b12592f
 C_WEAPONS, C_STANDARD = 'weapons', 0x8dc8c123
 FOR_100 = {'animals': 100, 'vehicles': 200, 'weapons': 50}
+ANIMAL_TABS = 232        # HUNTING 61 + FISHING 35 + MAMMALS 18 + CATS & DOGS 34 + REPTILES 6 + BIRDS 60 + AQUATIC 18
 
 # Hashes seen in a game-written compendium list on this console (20 saves, two playthroughs).
 SEEN = {
@@ -209,13 +215,24 @@ def read(b):
                       'entries': entries, 'otherListed': extra,
                       'risk': {'animals': 'medium', 'weapons': 'medium', 'vehicles': 'high'}[gname]})
     counters = {
-        'animals': {'studied': st.value(STUDIED, C_ANIMALS), 'studied2': st.value(STUDIED, C_ANIMALS2),
+        'animals': {'studied': st.value(STUDIED, C_ANIMALS), 'studied2': st.value(STUDIED, C_ANIMALS2), 'tabs': ANIMAL_TABS,
                     'percent': st.value('totalprogressmade', 'animalsdiscovered'), 'for100': FOR_100['animals']},
         'vehicles': {'studied': st.value(STUDIED, C_VEHICLES), 'base': st.value(STUDIED, C_BASE),
                      'percent': st.value('totalprogressmade', 'vehiclesdiscovered'), 'for100': FOR_100['vehicles']},
         'weapons': {'studied': st.value(STUDIED, C_WEAPONS), 'standard': st.value(STUDIED, C_STANDARD),
                     'percent': st.value('totalprogressmade', 'weaponsdiscovered'), 'for100': FOR_100['weapons']},
     }
+    # The line counters against the list: at least the listed entries known to count, at most every listed entry
+    # (equal to the first in all of the owner's saves; a complete save also counts some entries no table names).
+    # Not for vehicles: the base_spec candidates are not the compendium's own pages (vehicles_compendium.py checks them)
+    by_group = {x['group']: x for x in types}
+    for gname, cname, role in (('animals', 'studied', 'animals'), ('weapons', 'standard', 'standard')):
+        g = by_group[gname]
+        low = sum(1 for e in g['entries'] if e['discovered'] and role in e['counts'])
+        v = counters[gname][cname]
+        counters[gname]['listedCounting'] = low
+        counters[gname]['listed'] = g['listed']
+        counters[gname]['consistent'] = None if v is None else low <= v <= g['listed']
     checklist = [{'label': 'ANIMALS', 'value': counters['animals']['studied'], 'of': 100},
                  {'label': 'BASE MODEL VEHICLES', 'value': counters['vehicles']['base'], 'of': 200},
                  {'label': 'STANDARD ISSUE WEAPONS', 'value': min(counters['weapons']['standard'] or 0, 50), 'of': 50}]
@@ -288,7 +305,8 @@ def apply(b, choice):
         if gname == 'animals':
             cur = st.value(STUDIED, C_ANIMALS)
             st.set(STUDIED, C_ANIMALS, cur + n['animals'], 'Animals discovered')
-            st.set(STUDIED, C_ANIMALS2, st.value(STUDIED, C_ANIMALS2) + n['animals'], 'Animals discovered (second counter)')
+            cur2 = st.value(STUDIED, C_ANIMALS2)                # the tabs' count: at most 232, as in a complete save
+            st.set(STUDIED, C_ANIMALS2, max(cur2, min(cur2 + n['animals'], ANIMAL_TABS)), 'Animals discovered (second counter)')
             st.set('totalprogressmade', 'animalsdiscovered', fl.pct32(cur + n['animals'], 100), 'Animals, part of 100% completion')
         elif gname == 'weapons':
             st.set(STUDIED, C_WEAPONS, st.value(STUDIED, C_WEAPONS) + n['weapons'], 'Weapons discovered')

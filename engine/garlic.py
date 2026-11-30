@@ -140,6 +140,18 @@ class BadRequest(GarlicRefused):
     reason, what = 'bad_request', 'called the request invalid'
 
 
+class Unavailable(GarlicError):
+    """HTTP 5xx: GarlicSaves, or Cloudflare in front of it, couldn't take the request (down or overloaded). Not a
+    refusal: nothing is wrong with the request or the key. Its text is the HTTP status only, never the server's words."""
+
+    def __init__(self, status):
+        self.status = status
+        super().__init__('GarlicSaves is unavailable (HTTP %d)' % status)
+
+
+DOWN_TRIES = 4      # answers in a row a job's request (_submit) or status check (_wait) may get with a 5xx before Unavailable
+
+
 def retry_after(value):
     """The seconds a Retry-After header asks for (its number-of-seconds form), or None."""
     v = (value or '').strip()
@@ -417,7 +429,9 @@ class Garlic:
     def _json(self, args, **kw):
         status, headers, body = self._curl(args, **kw)
         self._refusal(status, headers, body)
-        if status in (408, 425) or 500 <= status < 600:
+        if 500 <= status < 600:
+            raise Unavailable(status)
+        if status in (408, 425):
             raise TemporaryServiceError('service returned HTTP %d' % status)
         if not 200 <= status < 300:
             error = SaveJobEnded if status in (404, 410) else GarlicError
@@ -438,11 +452,14 @@ class Garlic:
             return False
 
     def _read_existing(self, read, on_retry=None):
+        down = 0
         for delay in (2, 4, 8, 16, None):
             try:
                 return read()
-            except TemporaryServiceError:
-                if delay is None:
+            except (TemporaryServiceError, Unavailable) as exc:
+                if isinstance(exc, Unavailable):
+                    down += 1
+                if delay is None or down >= DOWN_TRIES:
                     raise
                 if on_retry:
                     on_retry('reconnecting')
@@ -484,8 +501,8 @@ class Garlic:
             args += ['-F', 'files=@%s;filename=%s;type=application/octet-stream' % (path.as_posix(), path.name)]
         last = None
         # Cloudflare sometimes answers 5xx: retry. Not a refusal, which would only be refused again and count against the
-        # key's limit.
-        for attempt in range(4):
+        # key's limit. A 5xx to the last try too ends it with Unavailable.
+        for attempt in range(DOWN_TRIES):
             try:
                 j = self._json(args)
                 if j.get('job_id'):
@@ -521,7 +538,9 @@ class Garlic:
         except OSError:
             pass
         self._refusal(status, headers, body)
-        if status in (408, 425) or 500 <= status < 600:
+        if 500 <= status < 600:
+            raise Unavailable(status)
+        if status in (408, 425):
             raise TemporaryServiceError('result: HTTP %d' % status)
         if status in (404, 410):
             raise SaveJobEnded('result: HTTP %d' % status)

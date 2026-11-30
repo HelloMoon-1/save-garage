@@ -1,10 +1,14 @@
+import io
 import ipaddress
 import json
 from pathlib import Path
 import socket
+import struct
 import sys
+import threading
+import time
 from tempfile import TemporaryDirectory
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -62,11 +66,11 @@ class LocalIPv6Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'could not read Windows network adapters'):
                 dt_source.local_link_local(self.sock)
 
-    def upload_stages(self, lines, ended=True, error='upload_failed', count=1, logs=None, detail=None):
+    def upload_stages(self, lines, ended=True, error='upload_failed', count=1, paths=None):
         with TemporaryDirectory() as directory, ExitStack() as stack:
             upload = Path(directory) / 'upload'
             upload.mkdir()
-            records = [{'path': 'save' + str(i), 'size': 8} for i in range(count)]
+            records = [{'path': path, 'size': 8} for path in paths or ['save' + str(i) for i in range(count)]]
             (upload / 'generated-upload-manifest.json').write_text(json.dumps({'1': {'files': records}}))
             state = {'session': directory, 'console': {'hostId': 'id', 'host': 'example', 'firmware': '0'},
                      'title': 'game', 'slots': [], 'user': {'name': 'example', 'id': '1'}, 'entryId': 1}
@@ -74,11 +78,7 @@ class LocalIPv6Tests(unittest.TestCase):
             stack.enter_context(patch.dict(app.JOB))
             for name in ('run_tool', 'backup_ready', 'prefix_path', 'relay', 'refused_key_request'):
                 stack.enter_context(patch.object(app, name))
-            def record(message):
-                if logs is not None and not message.startswith('stage: '):
-                    logs.append(message)
-            stack.enter_context(patch.object(app, 'log', side_effect=record))
-            stack.enter_context(patch.object(app.slotreuse, 'invalidate_group'))
+            self.log = stack.enter_context(patch.object(app, 'log'))         # the job's details (Show details)
             stack.enter_context(patch.object(app.time, 'sleep'))
             stack.enter_context(patch.object(app, 'spawn', return_value=SimpleNamespace(stdout=lines)))
             stages = stack.enter_context(patch.object(app, 'stage', wraps=app.stage))
@@ -88,26 +88,9 @@ class LocalIPv6Tests(unittest.TestCase):
                 with self.assertRaises(app.Fail) as failure:
                     app.job_upload()
                 self.assertEqual(failure.exception.code, error)
-                if detail is not None:
-                    self.assertEqual(failure.exception.detail, detail)
+                self.failure = failure.exception
                 self.assertFalse((Path(directory) / 'uploaded').exists())
         return stages.call_args_list
-
-    def test_power_diagnostics_distinguish_a_local_signal_from_a_sent_response(self):
-        request = "[power] type 'power' to simulate the source console power button"
-        signal = '[dt] power-button simulation signalled'
-        sent = '[cmd] response complete cmd=0x91'
-        lost = '[cmd] session ended: connection closed after 0/24 bytes'
-        logs = []
-        self.upload_stages([request, signal, lost], ended=False, logs=logs)
-        self.assertEqual(logs, [app.UPLOAD_POWER_LOG[request], app.UPLOAD_POWER_LOG[signal],
-                                'The control connection ended before the first file finished.'])
-        logs.clear()
-        self.upload_stages([request, signal, sent, "[data] connection from ('fe80::9', 54321, 0, 2)",
-                            "[data] connection from ('fe80::9', 54322, 0, 2)",
-                            'GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0xb3',
-                            'response complete cmd=0x94'], logs=logs)
-        self.assertEqual(logs, [*app.UPLOAD_POWER_LOG.values(), '[data] connection from the PS5 over IPv6'])
 
     def test_empty_control_close_waits_without_prompting_to_delete(self):
         close = '[cmd] response complete cmd=0x94'
@@ -150,23 +133,32 @@ class LocalIPv6Tests(unittest.TestCase):
     def test_duplicate_completion_cannot_cover_a_missing_slot(self):
         complete = 'GFP5 file complete id=1 bytes=8 path=save0'
         self.upload_stages([complete, complete, 'response complete cmd=0xb3', 'response complete cmd=0x94'],
-                           ended=False, error='upload_incomplete', count=2, detail='1/2 · save1')
+                           ended=False, error='upload_incomplete', count=2)
 
     def test_short_file_cannot_complete_transfer(self):
-        self.upload_stages(['GFP5 file complete id=1 bytes=7 path=save0'], ended=False, error='upload_incomplete', detail='save0')
+        self.upload_stages(['GFP5 file complete id=1 bytes=7 path=save0'], ended=False, error='upload_incomplete')
 
-    def test_complete_close_skips_waiting_for_receipts(self):
-        stages = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0',
-                                     'response complete cmd=0xb3', 'response complete cmd=0x94'])
-        self.assertNotIn(('waiting_receipts',), [call.args for call in stages])
-        self.assertEqual(stages[-1].args, ('uploaded',))
+    # a PS5 path holds the user's ID in its folders: the detail, which people paste into bug reports, names the file only
+    SAVE = '/user/home/1447854d/savedata_prospero/PPSA01547/sdimg_SAVEDATASARC000%d'
 
-    def test_first_receipt_after_empty_close_clears_hint(self):
-        stages = self.upload_stages(['response complete cmd=0x94', 'GFP5 file complete id=1 bytes=8 path=save0',
-                                     'response complete cmd=0xb3'])
-        empty = next(i for i, call in enumerate(stages) if call.kwargs.get('hint') == 'upload_no_files_yet')
-        self.assertEqual(stages[empty + 1].args, ('transferring',))
-        self.assertEqual(stages[empty + 1].kwargs, {'hint': None})
+    def test_incomplete_detail_names_the_file_and_its_bytes(self):
+        self.upload_stages(['GFP5 file complete id=1 bytes=7 path=' + self.SAVE % 1], ended=False, error='upload_incomplete',
+                           paths=[self.SAVE % 1])
+        self.assertEqual(self.failure.detail, 'sdimg_SAVEDATASARC0001: 7 bytes arrived, 8 expected')
+        self.upload_stages(['GFP5 file complete id=1 bytes=8 path=' + self.SAVE % 9], ended=False, error='upload_incomplete',
+                           paths=[self.SAVE % 1])
+        self.assertEqual(self.failure.detail, 'sdimg_SAVEDATASARC0009: 8 bytes arrived, not one of the files sent')
+
+    def test_incomplete_detail_names_the_missing_files(self):
+        paths = [self.SAVE % i for i in range(7)]
+        self.upload_stages(['GFP5 file complete id=1 bytes=8 path=' + paths[3], 'response complete cmd=0xb3',
+                            'response complete cmd=0x94'], ended=False, error='upload_incomplete', paths=paths)
+        self.assertEqual(self.failure.detail, '1 of 7 files arrived; missing sdimg_SAVEDATASARC0000, sdimg_SAVEDATASARC0001, '
+                                              'sdimg_SAVEDATASARC0002, sdimg_SAVEDATASARC0004 and 2 more')
+        self.upload_stages(['GFP5 file complete id=1 bytes=8 path=' + paths[0], 'response complete cmd=0xb3'], ended=False,
+                           error='upload_incomplete', paths=paths[:1])
+        self.assertEqual(self.failure.detail, '1 of 1 files arrived; the PS5 didn\'t finish the transfer')
+        self.assertNotIn('1447854d', self.failure.detail)
 
     def test_final_file_can_be_logged_after_control_closes(self):
         calls = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0',
@@ -183,9 +175,96 @@ class LocalIPv6Tests(unittest.TestCase):
         calls = self.upload_stages(first + [first[0]] + last, count=2)
         self.assertEqual(calls[-1].args, ('uploaded',))
 
+    def test_complete_send_does_not_wait_for_receipts(self):
+        # every file and the finish are in when the PS5 closes: no "Waiting for the remaining files" (and its Cancel)
+        # during the last seconds; the page stays on "Sending your save" until "Your save is back on the PS5"
+        calls = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0', 'GFP5 file complete id=1 bytes=8 path=save1',
+                                    'response complete cmd=0xb3', 'response complete cmd=0x94'], count=2)
+        self.assertNotIn(('waiting_receipts',), [c.args for c in calls])
+        self.assertEqual([c.args for c in calls[-2:]], [('transferring',), ('uploaded',)])
+
+    def test_close_before_the_finish_waits_for_it(self):
+        calls = self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0x94',
+                                    'response complete cmd=0xb3'])
+        self.assertIn(('waiting_receipts',), [c.args for c in calls])
+        self.assertEqual(calls[-1].args, ('uploaded',))
+
+    def test_a_file_after_an_empty_close_clears_its_hint(self):
+        # the PS5 closed before any file was confirmed, then the receipts came late: "The PS5 stopped before any file
+        # arrived" goes, and the job waits for the rest as after any close
+        calls = self.upload_stages(['response complete cmd=0x94', 'GFP5 file complete id=1 bytes=8 path=save0',
+                                    'GFP5 file complete id=1 bytes=8 path=save1', 'response complete cmd=0xb3'], count=2)
+        hint = next(i for i, c in enumerate(calls) if c.kwargs.get('hint') == 'upload_no_files_yet')
+        self.assertEqual((calls[hint + 1].args, calls[hint + 1].kwargs), (('waiting_receipts',), {'hint': None}))
+        self.assertEqual(calls[-1].args, ('uploaded',))
+
+    def test_the_last_file_after_an_empty_close_clears_its_hint(self):
+        calls = self.upload_stages(['response complete cmd=0xb3', 'response complete cmd=0x94',
+                                    'GFP5 file complete id=1 bytes=8 path=save0'])
+        hint = next(i for i, c in enumerate(calls) if c.kwargs.get('hint') == 'upload_no_files_yet')
+        self.assertEqual([(c.args, c.kwargs) for c in calls[hint + 1:]], [(('transferring',), {'hint': None}), (('uploaded',), {})])
+
+    # pull request #40, from Isaac吃人's report (GitHub issue #43): a request the transfer code had no answer for, then a
+    # close before any file. The source ends the control connection after a control request it doesn't support, so the
+    # PS5's close comes on a new connection.
+    UNSUPPORTED = ['[tcp] connection from console', '[compat] unsupported control request cmd=0xc0 sub=8 size=0',
+                   '[cmd] response complete cmd=0xc0', '[tcp] connection from console']
+    NO_VALUE = '[compat] no registry value cmd=0xb5 sub=30 key=0x8c0 type=1 size=3'
+
+    def test_a_close_after_an_unsupported_request_adds_the_note(self):
+        calls = self.upload_stages(self.UNSUPPORTED + ['[cmd] response complete cmd=0x94'], ended=False)
+        self.assertEqual((calls[-1].args, calls[-1].kwargs), (('waiting_console',), {'hint': 'upload_no_files_unsupported'}))
+        self.assertIn(self.UNSUPPORTED[1], [c.args[0] for c in self.log.call_args_list])
+
+    def test_a_registry_key_without_a_value_adds_the_note(self):
+        calls = self.upload_stages(['[data] connection from console', self.NO_VALUE, '[cmd] response complete cmd=0x94'],
+                                   ended=False)
+        self.assertEqual(calls[-1].kwargs, {'hint': 'upload_no_files_unsupported'})
+        self.assertIn(self.NO_VALUE, [c.args[0] for c in self.log.call_args_list])
+
+    def test_the_note_goes_once_a_file_starts(self):
+        # the PS5 went on after the request: a close while the first file is still on its way says nothing about it
+        calls = self.upload_stages([self.NO_VALUE, '[data] GFP5 id=1 type=2 path=save0 size=8', 'response complete cmd=0x94'],
+                                   ended=False)
+        self.assertEqual(calls[-1].kwargs, {'hint': 'upload_no_files_yet'})
+
+    def test_the_note_is_only_for_the_close_after_the_request(self):
+        # the PS5 tried again and stopped once more without asking: the hint of pull request #32 alone
+        lines = self.UNSUPPORTED + ['[cmd] response complete cmd=0x94', '[tcp] connection from console',
+                                    '[cmd] response complete cmd=0x94']
+        calls = self.upload_stages(lines, ended=False)
+        hints = [c.kwargs['hint'] for c in calls if c.args == ('waiting_console',) and 'hint' in c.kwargs]
+        self.assertEqual(hints, ['upload_no_files_unsupported', 'upload_no_files_yet'])
+
+    def test_the_wait_after_a_late_first_file_runs_out(self):
+        gate = threading.Event()
+
+        def stream():                   # the PS5 sends nothing more after the first file
+            yield 'response complete cmd=0x94'
+            yield 'GFP5 file complete id=1 bytes=8 path=save0'
+            gate.wait(10)
+        t0 = time.monotonic()
+        try:
+            with patch.object(app, 'UPLOAD_RECEIPT_WAIT', 0.2):
+                self.upload_stages(stream(), ended=False, error='upload_incomplete', count=2)
+        finally:
+            gate.set()
+        self.assertLess(time.monotonic() - t0, 5)
+
     def test_eof_before_console_close_preserves_retry(self):
         self.upload_stages(['GFP5 file complete id=1 bytes=8 path=save0', 'response complete cmd=0xb3'],
                            ended=False, error='upload_incomplete')
+
+    def test_quit_waits_for_the_last_receipts(self):
+        # the PS5 is still getting the last files: closing Save Garage now would cut them off
+        h = app.H.__new__(app.H)
+        h.client_address, h.path, h.command, h.request_version = ('127.0.0.1', 50000), '/api/quit', 'POST', 'HTTP/1.1'
+        h.requestline, h.headers = 'POST /api/quit HTTP/1.1', {'Host': 'localhost', 'Content-Length': '0'}
+        h.rfile, h.wfile = io.BytesIO(), io.BytesIO()
+        with patch.dict(app.JOB, status='running', stage='waiting_receipts'), patch.object(app.threading, 'Thread') as exit_later:
+            h.do_POST()
+        self.assertIn(b'"error": "busy"', h.wfile.getvalue())
+        exit_later.assert_not_called()
 
     def test_unknown_interface_and_unrelated_messages(self):
         with patch('psutil.net_if_addrs', return_value={}):
@@ -194,3 +273,47 @@ class LocalIPv6Tests(unittest.TestCase):
             self.assertIsNone(failure.exception.adapter)
         for line in ('[cmd] session ended: timed out', '[network] invalid', '[network] {}'):
             self.assertIsNone(app.upload_network_hint(line))
+
+
+class UnansweredRequestLineTests(unittest.TestCase):
+    """dt_source's [compat] line for a request it has no answer for (pull request #40, GitHub issue #43): the command, the
+    PS5's running number for the request (sub) and the size, never the payload or the PS5 user's ID. The answers stay
+    as they were."""
+    USER = 0x1234abcd                   # a made-up PS5 user ID, which no [compat] line may show
+
+    def serve(self, run, records):
+        """Run serve_command or serve_data over a handshake and these decrypted records, keeping what they send back."""
+        records, sent, out = list(records), [], io.StringIO()
+        keep = lambda sock, key, nonce, sequence, data: sent.append(data)
+        with patch.object(dt_source, 'recv_exact', return_value=bytes(64)), \
+                patch.object(dt_source, 'derive_session', return_value=(b'k', b'k', b'n', b'n')), \
+                patch.object(dt_source, 'recv_record', side_effect=lambda *args: records.pop(0)), \
+                patch.object(dt_source, 'send_record', side_effect=keep), \
+                patch.object(dt_source, 'send_command_record', side_effect=keep), redirect_stdout(out):
+            run(Mock(), 'oracle', 0)
+        self.assertEqual(records, [])
+        return sent, out.getvalue().splitlines()
+
+    def test_unknown_control_request(self):
+        # result 2 with no body, then the source ends the control connection, as before
+        sent, lines = self.serve(dt_source.serve_command, [b'', struct.pack('<BBHIQ', 0xc0, 8, 0x140, 0, 0)])
+        self.assertEqual(sent, [struct.pack('<BBHIQ', 0xc0, 8, 0x140, 2, 0)])
+        self.assertIn('[compat] unsupported control request cmd=0xc0 sub=8 size=0', lines)
+
+    def test_unknown_data_request(self):
+        # no answer, and the data connection ends, as before
+        sent, lines = self.serve(dt_source.serve_data, [b'', struct.pack('<BBHIQ', 0xc1, 9, 0x140, 0, 0)])
+        self.assertEqual(sent, [])
+        self.assertIn('[compat] unsupported data request cmd=0xc1 sub=9 size=0', lines)
+
+    def test_registry_key_without_a_value(self):
+        # issue #43: a Japanese PS5 asked for user registry key 0x8c0 (type 1, 3 bytes) before the send-back failed; it gets
+        # three zero bytes, as before
+        body = struct.pack('<IIIIQ', self.USER, 0x8c0, 1, 0, 3)
+        sent, lines = self.serve(dt_source.serve_data, [b'', struct.pack('<BBHIQ', 0xb5, 30, 0x140, 0, len(body)), body,
+                                                        struct.pack('<BBHIQ', 0xb3, 31, 0x140, 0, 0)])
+        self.assertEqual(sent[:3], [struct.pack('<BBHIQ', 0xb5, 30, 0x140, 0, 0),
+                                    struct.pack('<I', 0x35525547) + body[:12] + body[16:], bytes(3)])
+        self.assertIn('[compat] no registry value cmd=0xb5 sub=30 key=0x8c0 type=1 size=3', lines)
+        compat = [line for line in lines if line.startswith('[compat]')]
+        self.assertFalse([line for line in compat if '%x' % self.USER in line.lower()])

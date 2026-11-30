@@ -4,7 +4,8 @@
 This is the expert view behind the curated tabs. Values are replaced byte for byte (see jsonedit), the old value must
 still be there, and a number stays a number in the same style (whole, or with six decimals). Sections the game uses to
 run the story, the money and inventory (edited on their own tabs) and the vehicle records (protected by a checksum) are
-read-only here.
+read-only here. Single fields keep the World tab's limits (FIELD_RULES): among them a character's capacity bars and
+running meters are read-only (player.attribute_rule).
 """
 import math
 import re

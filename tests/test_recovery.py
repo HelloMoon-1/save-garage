@@ -1,34 +1,88 @@
+import email.message
+import io
 import json
+import os
+import sqlite3
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_jsav_padding.py, when run on its own
 import app
+
+CONSOLE = {'hostId': 'C0151B94DE35', 'host': '192.0.2.10', 'name': 'PS5', 'firmware': '14230000'}
+OWNER, TITLE, SLOT = '1447854c', 'PPSA01547', 'sdimg_SAVEDATASARC0001'
+
+
+def make_session(sess, image=bytes(64)):
+    """The files restore_session and job_recover read from a download: its transfer data, one story save in the library,
+    its decrypted folder and its original."""
+    saves = sess / 'lib' / 'Saves' / OWNER / TITLE
+    saves.mkdir(parents=True)
+    (saves / SLOT).write_bytes(image)
+    (sess / 'lib' / 'Transfer-Metadata').mkdir()
+    db = sqlite3.connect(str(sess / 'lib' / 'Transfer-Metadata' / 'metadata.db'))
+    db.execute('CREATE TABLE dir_entry_info_tbl (id INTEGER, path TEXT)')
+    db.execute('CREATE TABLE user_info_tbl (user_id INTEGER, user_name TEXT, login_id TEXT, online_id TEXT)')
+    db.execute('INSERT INTO dir_entry_info_tbl VALUES (111, ?)', ('/user/home/%s/savedata_prospero/%s/' % (OWNER, TITLE),))
+    db.execute('INSERT INTO user_info_tbl VALUES (?, ?, ?, ?)', (int(OWNER, 16), 'Player', '', ''))
+    db.commit()
+    db.close()
+    (sess / 'dec' / SLOT).mkdir(parents=True)
+    (sess / 'dec' / SLOT / 'SARC0001').write_bytes(b'JSAV')
+    (sess / 'orig').mkdir()
+    (sess / 'orig' / SLOT).write_bytes(image)
+
+
+def recovery_file(sections=(b'{}',), ids=None, after=b''):
+    """A decrypted save's layout: the JSAV index, the sections (JSON texts; hashes 1, 2, ... unless given), the tail,
+    then after."""
+    ids = ids or range(1, len(sections) + 1)
+    at, index = 16 + 20 * len(sections), b''
+    for key, text in zip(ids, sections):
+        index += struct.pack('<IIIII', key, 0, 0, at, len(text))
+        at += len(text)
+    return struct.pack('<4sIII', b'JSAV', 3, len(sections), 0) + index + b''.join(sections) + b']\r\n}' + after
+
+
+def make_copy(session, name, created=None, mtime=None):
+    """A recovery copy of session (a download), made at created (Unix time; None: a copy without the time)."""
+    copy = session / 'recoveries' / name
+    make_session(copy)
+    (copy / 'before-recovery').mkdir()
+    (copy / 'before-recovery' / SLOT).write_bytes(b'old')
+    source = {'from': 'f' * 24, 'slot': SLOT}
+    if created is not None:
+        source['created'] = created
+    (copy / 'recovery-source.json').write_text(json.dumps(source))
+    if mtime is not None:
+        os.utime(copy, (mtime, mtime))
+    return copy
+
+
+def stamp(seconds_ago):
+    return time.strftime('%Y%m%d-%H%M%S', time.localtime(time.time() - seconds_ago))
 
 
 class RecoveryTests(unittest.TestCase):
-    def test_offline_picker_prefers_portable_copy_and_lists_supported_slots(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            device = '0123456789AB'
-            date = '20261125-175836'
-            portable = root / 'portable'
-            for base in (portable, root / 'consoles'):
-                session = base / device / 'sessions' / date
-                (session / 'orig').mkdir(parents=True)
-                for name in ('SARC0004', 'SARC12345'):
-                    slot = session / 'dec' / ('sdimg_SAVEDATA' + name)
-                    slot.mkdir(parents=True)
-                    (slot / name).touch()
-            with patch.object(app, 'DATA', root), patch.object(app, 'saves_console_root', return_value=portable):
-                sessions = app.offline_backups()
-            preferred = portable / device / 'sessions' / date
-            self.assertEqual(sessions, {device + '/' + date: preferred})
-            self.assertEqual(app.backup_slots(preferred), {'SARC0004': ''})
+    def test_offline_picker_lists_complete_sessions_and_supported_slot_names(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)):
+            sessions = app.DATA / 'consoles/0123456789AB/sessions'
+            session = sessions / '20261125-175836'
+            (sessions / '20261126-120000/dec').mkdir(parents=True)
+            (session / 'orig').mkdir(parents=True)
+            for name in ('SARC0004', 'SARC12345', 'memory.dat'):
+                dirname = 'sdimg_sce_sdmemory' if name == 'memory.dat' else 'sdimg_SAVEDATA' + name
+                slot = session / 'dec' / dirname
+                slot.mkdir(parents=True)
+                (slot / name).touch()
+            self.assertEqual(app.offline_backups(), {'0123456789AB/20261125-175836': session})
+            self.assertEqual(app.backup_slots(session), {'SARC0004': '', 'memory.dat': ''})
 
     def test_offline_endpoints_remain_private_with_lan_enabled(self):
         from types import SimpleNamespace
@@ -137,3 +191,252 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(ready())
             (live / names[1]).unlink()
             self.assertFalse(ready())
+
+    def test_a_local_file_has_no_reused_download_and_closing_it_brings_it_back(self):
+        # pull request #33's note ("used an earlier download again") belongs to the download, not to a file opened offline
+        summary = {'localGroup': True, 'sourceDate': '20261128-120000', 'decrypted': 0, 'total': 2}
+        slot = {'file': 'sdimg_SAVEDATASARC0001', 'inner': 'SARC0001'}
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), \
+                patch.dict(app.STATE, {'reuseSummary': summary, 'localEdit': False, 'selectionId': 'a'}), \
+                patch.dict(app.JOB, {'status': 'idle'}), patch.object(app, 'validate_recovery'), \
+                patch.object(app, 'read_slot', return_value=slot):
+            app.open_decrypted('SARC0001', b'JSAV')
+            self.assertTrue(app.STATE['localEdit'])
+            self.assertIsNone(app.STATE['reuseSummary'])
+            app.close_decrypted(app.STATE['selectionId'])
+            self.assertEqual(app.STATE['reuseSummary'], summary)
+
+
+class RecoveryWindowTests(unittest.TestCase):
+    """After a restart the recovery in use comes back as a download does: within RESTORE_HOURS (6) of when it was made,
+    not once it was sent back, and not from a download used again (pull request #33). One the player picks opens
+    whatever its age."""
+    HOUR = 3600
+
+    def restored(self, download_age, made, picked=False, sent=False):
+        """What restore_session picks up: 'recovery', 'download' or None."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), \
+                patch.dict(app.STATE, {'console': CONSOLE, 'session': None, 'localEdit': False}), patch.dict(app.JOB), \
+                patch.object(app, 'damaged', return_value=None), \
+                patch.object(app, 'read_slot', side_effect=lambda name, top: {'file': name, 'inner': 'SARC0001', 'dir': str(top)}):
+            console = Path(folder) / 'consoles' / CONSOLE['hostId']
+            session = console / 'sessions' / stamp(download_age)
+            make_session(session)
+            copy = make_copy(session, 'a' * 24, made)
+            (console / 'active-recovery.txt').write_text(app.recovery_key(copy))
+            if sent:
+                (session / 'uploaded').touch()
+            app.restore_session(app.recovery_key(copy) if picked else None)
+            return {str(copy): 'recovery', str(session): 'download'}.get(app.STATE['session'])
+
+    def test_a_recovery_comes_back_within_six_hours_of_when_it_was_made(self):
+        self.assertEqual(self.restored(3 * self.HOUR, time.time() - self.HOUR), 'recovery')
+        # made from an older download (opened from the list of earlier downloads): the window starts at the recovery
+        self.assertEqual(self.restored(30 * self.HOUR, time.time() - self.HOUR), 'recovery')
+
+    def test_an_old_recovery_does_not_come_back(self):
+        self.assertIsNone(self.restored(30 * self.HOUR, time.time() - 7 * self.HOUR))
+        # nor one made later than now (a clock that went back); the latest download decides instead
+        self.assertEqual(self.restored(self.HOUR, time.time() + self.HOUR), 'download')
+        self.assertEqual(self.restored(self.HOUR, time.time() - 7 * self.HOUR), 'download')
+
+    def test_a_recovery_sent_back_does_not_come_back(self):
+        self.assertIsNone(self.restored(self.HOUR, time.time() - 60, sent=True))
+
+    def test_a_recovery_the_player_picks_opens_whatever_its_age(self):
+        self.assertEqual(self.restored(30 * self.HOUR, time.time() - 29 * self.HOUR, picked=True), 'recovery')
+
+    def test_the_recovered_copy_date_and_the_order_come_from_when_each_was_made(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = Path(folder) / stamp(60)
+            make_session(session)
+            now = time.time()
+            # the folders' times run the other way round: sending a recovery back changes its folder
+            a = make_copy(session, 'a' * 24, now - 100, mtime=now - 3000)
+            b = make_copy(session, 'b' * 24, now - 200, mtime=now - 2000)
+            c = make_copy(session, 'c' * 24, None, mtime=now - 1000)      # no time kept: its folder's
+            self.assertEqual(app.recovery_made(a), now - 100)
+            self.assertAlmostEqual(app.recovery_made(c), now - 1000, delta=1)
+            self.assertEqual(app.recovery_copies(session), [a, b, c])
+
+    def test_a_recovery_keeps_when_it_was_made_and_the_three_latest(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), patch.dict(app.JOB), \
+                patch.dict(app.STATE):
+            session = Path(folder) / 'consoles' / CONSOLE['hostId'] / 'sessions' / stamp(60)
+            make_session(session)
+            now = time.time()
+            old = [make_copy(session, c * 24, now - age, mtime=now - 9000 + age) for c, age in (('a', 100), ('b', 200), ('c', 300))]
+            slot = {'file': SLOT, 'inner': 'SARC0001', 'dir': str(session / 'dec' / SLOT), 'modified': False}
+            app.STATE.update(console=CONSOLE, session=str(session), selectionId='s' * 24, user={'id': OWNER, 'name': 'Player'},
+                             title=TITLE, entryId=111, slots=[slot], localEdit=False)
+            (session.parent / '.recovery-cutoff' / 'session').mkdir(parents=True)     # left by a recovery cut short
+
+            def packaged(dest, recovered, folder):          # stands in for GarlicSaves' encrypt and the import
+                image = dest / 'lib' / 'Saves' / OWNER / TITLE / SLOT
+                image.write_bytes(b'recovered')
+                return image
+            with patch.object(app, 'validate_recovery'), patch.object(app, 'backup_ready', return_value=True), \
+                    patch.object(app, 'read_slot', side_effect=lambda name, top: dict(slot, dir=str(top))), \
+                    patch.object(app, 'encrypt_and_import', side_effect=packaged), patch.object(app, 'stage'), \
+                    patch.object(app, 'log'):
+                t0 = time.time()
+                app.job_recover(SLOT, 's' * 24, recovery_file())
+            new = Path(app.STATE['session'])
+            made = json.loads((new / 'recovery-source.json').read_text())['created']
+            self.assertTrue(t0 - 1 <= made <= time.time())
+            # the oldest by when it was made goes, though its folder changed last
+            self.assertEqual(app.recovery_copies(session), [new, old[0], old[1]])
+            self.assertFalse(old[2].exists())
+            self.assertEqual([p.name for p in session.parent.iterdir()], [session.name])      # no working copy is left
+
+    def test_what_a_recovery_cut_short_left_goes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sessions, name = Path(folder), stamp(60)
+            make_session(sessions / name)
+            left = sessions / '.recovery-k2j3h4' / 'session' / 'lib'
+            left.mkdir(parents=True)
+            (left / SLOT).write_bytes(bytes(64))
+            (sessions / '.recovery-note').write_text('a file, not a working copy')
+            app.sweep_recoveries(sessions)
+            self.assertEqual(sorted(p.name for p in sessions.iterdir()), ['.recovery-note', name])
+            app.sweep_recoveries(sessions / 'none')         # a console without downloads yet
+
+
+class RecoveredFileTests(unittest.TestCase):
+    """What job_recover puts into a download's save: the file with the zero bytes the game writes after the JSON
+    (money.jsav_padding, pull request #42) in place of its own, and the Autosave's limit counts them."""
+
+    IDS = (app.money.SEC_INV, app.money.SEC_STAT, app.money.SEC_LEDGER)
+
+    def recover(self, data, slot_file=SLOT, inner='SARC0001'):
+        """job_recover of data into a download's save, with the real file checks: what went into the save, or the
+        Fail."""
+        written, image = [], bytes(max(4096, len(data)))           # the save's image, which the file must fit
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), patch.dict(app.JOB), \
+                patch.dict(app.STATE):
+            session = Path(folder) / 'consoles' / CONSOLE['hostId'] / 'sessions' / stamp(60)
+            make_session(session, image=image)
+            (session / 'orig' / slot_file).write_bytes(image)
+            (session / 'dec' / slot_file).mkdir(parents=True, exist_ok=True)
+            # the save's own file, as the game wrote it: another save than the one recovered
+            (session / 'dec' / slot_file / inner).write_bytes(recovery_file((b'{}', b'{}', b'{}'), self.IDS, bytes(10)))
+            slot = {'file': slot_file, 'inner': inner, 'dir': str(session / 'dec' / slot_file), 'modified': False}
+            app.STATE.update(console=CONSOLE, session=str(session), selectionId='s' * 24, title=TITLE, entryId=111,
+                             user={'id': OWNER, 'name': 'Player'}, slots=[slot], localEdit=False)
+
+            def packaged(dest, recovered, folder):
+                written.append((folder / inner).read_bytes())
+                image = dest / 'lib' / 'Saves' / OWNER / TITLE / slot_file
+                image.parent.mkdir(parents=True, exist_ok=True)
+                image.write_bytes(b'recovered')
+                return image
+            with patch.object(app.money, 'scan'), patch.object(app, 'backup_ready', return_value=True), \
+                    patch.object(app, 'read_slot', side_effect=lambda name, top: dict(slot, dir=str(top))), \
+                    patch.object(app, 'encrypt_and_import', side_effect=packaged), patch.object(app, 'stage'), \
+                    patch.object(app, 'log'):
+                try:
+                    app.job_recover(slot_file, 's' * 24, data)
+                except app.Fail as failure:
+                    return failure
+        return written[0]
+
+    def test_a_recovered_file_goes_in_with_the_game_padding(self):
+        # the JSON ends on a 16-byte boundary, one byte before one, two before; no zero byte after it (as a file saved
+        # on this computer had when its JSON ended on a boundary), one, or the game's own; validate_recovery takes each
+        for spaces, zeros in ((10, 16), (9, 17), (8, 2)):
+            data = recovery_file((b'{}', b'{}', b'{' + b' ' * spaces + b'}'), self.IDS)
+            with self.subTest(spaces=spaces):
+                self.assertEqual(self.recover(data), data + bytes(zeros))
+                self.assertEqual(self.recover(data + bytes(zeros)), data + bytes(zeros))
+                self.assertEqual(self.recover(data + bytes(1)), data + bytes(zeros))
+
+    def test_a_shorter_save_of_a_download_goes_into_another_save(self):
+        # A PS5 download's save edited to be shorter keeps its old length (money._rebuild's minimum), so 18 zero bytes
+        # followed its JSON here, and exported as ps5-file it was refused by recover-slot (invalid_recovery_file).
+        from test_jsav_padding import money_save
+        b = money_save(0)
+        b += app.money.jsav_padding(len(b))                                # as the game wrote it: 16 zero bytes
+        cash = next(i for i in app.money.scan(b)['items'] if i['kind'] == 'cash')
+        edit = {'money': [{'inv': cash['inv'], 'idx': cash['idx'], 'kind': 'cash', 'value': cash['value'],
+                           'newValue': cash['value'] // 100}]}             # two digits fewer
+        name = 'sdimg_SAVEDATASARC0003'
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), \
+                patch.dict(app.JOB, {'status': 'idle'}), patch.dict(app.STATE), \
+                patch.object(app, 'encrypt_and_import'), patch.object(app, 'stage'), patch.object(app, 'log'):
+            session = Path(folder) / 'consoles' / CONSOLE['hostId'] / 'sessions' / stamp(60)
+            (session / 'dec' / name).mkdir(parents=True)
+            (session / 'dec' / name / 'SARC0003').write_bytes(b)
+            slot = {'file': name, 'inner': 'SARC0003', 'dir': str(session / 'dec' / name), 'modified': False}
+            app.STATE.update(session=str(session), slots=[slot], localEdit=False)
+            app.job_patch(name, edit)                                       # the download's save, edited
+            edited = (session / 'mod' / name / 'SARC0003').read_bytes()
+            out = app.platform_export({'target': 'ps5-file', 'file': name})
+            data = (Path(folder) / 'platform' / 'exports' / out['id'] / 'file').read_bytes()
+        end = len(edited.rstrip(b'\0'))
+        self.assertEqual((len(edited), len(edited) - end), (len(b), 18))
+        self.assertEqual((out['name'], data), ('SARC0003', edited[:end] + app.money.jsav_padding(end)))
+        self.assertEqual(self.recover(data), data)                          # taken, and the save gets it as exported
+
+    def test_the_autosave_limit_counts_the_padding(self):
+        data = recovery_file((b'{}', b'{}', b'{' + b' ' * 10 + b'}'), self.IDS)          # 96 bytes, then 16 zero bytes
+        with patch.object(app.savedit, 'AUTOSAVE_MAX', len(data) + 15):
+            failure = self.recover(data, app.savedit.AUTOSAVE_FILE, 'memory.dat')
+        self.assertIsInstance(failure, app.Fail)
+        self.assertEqual((failure.code, failure.detail), ('save_autosave_too_big', '112 bytes, at most 111'))
+        with patch.object(app.savedit, 'AUTOSAVE_MAX', len(data) + 16):
+            self.assertEqual(self.recover(data, app.savedit.AUTOSAVE_FILE, 'memory.dat'), data + bytes(16))
+
+
+class DownloadTests(unittest.TestCase):
+    def test_a_download_that_saved_no_files_ends_as_download_failed(self):
+        # the PS5 listed the save but sent none of its files: no save folder at all, which transfer_files can't list
+        entry = {'owner': OWNER, 'title': TITLE, 'id': 111}
+        tried = {'entries': [entry], 'users': [], 'nosave': False, 'err': None, 'files': 0, 'chosen': None, 'stage': 'downloading'}
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), \
+                patch.dict(app.STATE, {'console': CONSOLE, 'paired': True}), patch.dict(app.JOB), \
+                patch.object(app.G, 'reachable', return_value=True), patch.object(app, 'relay'), \
+                patch.object(app, 'download_try', return_value=tried):
+            with self.assertRaises(app.Fail) as failure:
+                app.job_download()
+        self.assertEqual((failure.exception.code, failure.exception.detail), ('download_failed', 'no files'))
+
+
+def post(path, body=None):
+    """POST to the app's request handler, without a server, from this computer: (HTTP status, answer)."""
+    data = json.dumps(body or {}).encode()
+    h = app.H.__new__(app.H)
+    h.client_address, h.path, h.command, h.request_version = ('127.0.0.1', 50000), path, 'POST', 'HTTP/1.1'
+    h.requestline = 'POST %s HTTP/1.1' % path
+    h.headers = email.message.Message()
+    h.headers['Host'], h.headers['Content-Type'], h.headers['Content-Length'] = 'localhost', 'application/json', str(len(data))
+    h.rfile, h.wfile = io.BytesIO(data), io.BytesIO()
+    h.do_POST()
+    head, _, answer = h.wfile.getvalue().partition(b'\r\n\r\n')
+    return int(head.split()[1]), json.loads(answer)
+
+
+class StaleSelectionTests(unittest.TestCase):
+    """A page whose view of what is open is out of date (another tab, a restart) gets selection_changed, and one that asks
+    for a save that isn't there bad_slot, each with its own message, instead of no_session ("No save downloaded yet")."""
+    OPEN = {'console': CONSOLE, 'session': '/nowhere', 'selectionId': 'a' * 24, 'slots': [], 'localEdit': False}
+
+    def test_a_save_from_a_page_that_is_out_of_date(self):
+        with patch.dict(app.STATE, self.OPEN):
+            self.assertEqual(post('/api/patch', {'slot': SLOT, 'selectionId': 'b' * 24}), (409, {'error': 'selection_changed', 'detail': ''}))
+            self.assertEqual(post('/api/local-close', {'selectionId': 'a' * 24})[1]['error'], 'selection_changed')
+            app.STATE.update(localEdit=True)
+            self.assertEqual(post('/api/restore', {'selectionId': 'b' * 24})[1]['error'], 'selection_changed')
+            self.assertEqual(post('/api/upload', {})[1]['error'], 'selection_changed')
+
+    def test_the_footer_still_checks_for_updates_while_a_file_is_open_on_its_own(self):
+        with patch.dict(app.STATE, self.OPEN, localEdit=True), patch.object(app.UPDATER, 'check_now') as check:
+            status, answer = post('/api/update/check')
+        self.assertEqual(status, 200)
+        self.assertIn('status', answer)
+        check.assert_called_once()
+
+    def test_a_save_that_is_not_there_any_more(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, 'DATA', Path(folder)), patch.dict(app.STATE, self.OPEN):
+            self.assertEqual(post('/api/open-backup-slot', {'backup': CONSOLE['hostId'] + '/' + stamp(60), 'name': 'SARC0001'})[1]['error'], 'bad_slot')
+            self.assertEqual(post('/api/local-reopen', {'id': 'c' * 24})[1]['error'], 'bad_slot')
+            self.assertEqual(post('/api/open-history', {'session': '../../etc'})[1]['error'], 'bad_slot')

@@ -57,6 +57,7 @@ MAX_FILES, MAX_FILE, MAX_TOTAL = 20000, 150 << 20, 400 << 20      # what an arch
 ASSETS = {'windows': 'MoonSlot-{v}-windows-x64.zip', 'macos': 'MoonSlot-{v}-macos.zip',
           'linux': 'MoonSlot-{v}-linux-x64.tar.gz'}
 LAUNCHERS = {'windows': 'Start MoonSlot.bat', 'macos': 'Start MoonSlot.command'}
+SHELLS = {'windows': 'MoonSlot.exe'}
 TOP = 'MoonSlot'                      # the one folder every release archive holds
 TRIAL_ENV = 'SAVEGARAGE_UPDATE_TRIAL'   # set by bootstrap.py for the first start of a new version it installed
 FIRST_RUN = {'version': None}           # that version, in that first start (bootstrap.py takes it out of the environment)
@@ -188,6 +189,29 @@ def _same(a, b):
         return False
 
 
+def shell_install(layout):
+    """Whether layout is a desktop app's folder: its program in place of the zip's launcher."""
+    shell = SHELLS.get(layout.flavour)
+    return bool(shell and layout.install and (Path(layout.install) / shell).is_file()
+                and not (Path(layout.install) / LAUNCHERS[layout.flavour]).is_file())
+
+
+def shell_version():
+    """The version of the desktop app that started this process (SAVEGARAGE_SHELL "<platform>/<x.y.z>"), or None."""
+    v = os.environ.get('SAVEGARAGE_SHELL', '').partition('/')[2]
+    return v if parse_version(v) else None
+
+
+def shell_ok(build):
+    """Whether the desktop app running this can run a release: build.json's "shellMin", when it has one, is not newer
+    than the app's version."""
+    need = build.get('shellMin')
+    if need is None:
+        return True
+    have = shell_version()
+    return bool(parse_version(need) and have and not newer(need, have))
+
+
 def _names(v):
     return isinstance(v, list) and all(isinstance(n, str) and NAME_RE.fullmatch(n) and n.lower() not in ('python', 'build.json', 'data')
                                        and n.rstrip(' .') == n for n in v) and len(set(n.lower() for n in v)) == len(v)
@@ -274,7 +298,8 @@ def detect(root, version, desktop, platform=None, executable=None, frozen=None, 
             return out
         writable = [install.parent, install]
     else:
-        if frozen or root.name != 'app' or not (install / LAUNCHERS[flavour]).is_file():
+        launcher = (install / LAUNCHERS[flavour]).is_file() or (flavour in SHELLS and (install / SHELLS[flavour]).is_file())
+        if frozen or root.name != 'app' or not launcher:
             return out
         if not (_names(build.get('files')) and _names(build.get('top')) and LAUNCHERS[flavour] in build['top']
                 and isinstance(build.get('runtime'), str)):
@@ -740,6 +765,8 @@ def stage(fetch, source, layout, rel, update_dir, progress=None, key=None, stop=
         archive.unlink()
         if flavour != 'linux' and build['runtime'] != layout.build.get('runtime'):
             return 'manual'
+        if shell_install(layout) and not shell_ok(build):
+            return 'manual'                     # it needs a newer desktop app, which is installed by hand
         write_json(tree / 'staged.json', {'version': v, 'flavour': flavour, 'asset': name, 'sha256': listed[name],
                                           'build': build, 'files': files, 'staged': int(time.time()), 'attempts': 0})
         old = upd / 'staged'

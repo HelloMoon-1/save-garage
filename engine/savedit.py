@@ -3,8 +3,8 @@
 
 Works the same way as money.py: values are replaced in place inside a section's JSON text, so everything else
 stays byte-for-byte as the game wrote it, and every edit is checked against the value it replaces.
-All edits for a slot are applied together to the ORIGINAL decrypted file (money first, through money.patch),
-so applying the same set twice gives the same file.
+All edits for a slot are applied together to the ORIGINAL decrypted file (the ammo, then money through money.patch,
+then the stats: see _apply_core), so applying the same set twice gives the same file.
 
 Stats section layout (worked out from real saves, see research notes):
   $0x7a47cb05.$0x0635cbd9.<group> holds four parallel arrays per typed group:
@@ -25,6 +25,11 @@ import statnames
 
 M32 = 0xffffffff
 joaat = money.joaat
+# The Autosave (sdimg_sce_sdmemory) goes back into a chives.dat of a fixed 2 MiB slot, which a re-pack without
+# compression (as GarlicSaves has done for some manual saves, about 0.4% over memory.dat) fills at about 2,088,000 bytes of
+# memory.dat. app.py refuses an Autosave edit whose memory.dat would pass AUTOSAVE_MAX (autosave_too_big); manual saves
+# have no fixed slot. research_scratch/megasave/notes/inventory.md 9.4.
+AUTOSAVE_FILE, AUTOSAVE_MAX = 'sdimg_sce_sdmemory', 2080000
 
 
 class SaveError(money.SaveError):
@@ -42,9 +47,10 @@ GROUP_TYPES = {
 # Values are kept non-negative: no stat in a real save is negative, and counters below zero make no sense.
 TYPE_RANGE = {'int32': (0, 2**31 - 1), 'u32': (0, 2**32 - 1), 'int64': (0, 2**63 - 1), 'int16': (0, 2**15 - 1),
               'u8': (0, 127), 'float': (0.0, 1e12)}
-# Rows that money.py keeps in sync with the bank, savings and cash balances: never edited here.
+# Rows that money.py keeps in sync with the bank, savings and cash balances: never edited here. A save's base-name table
+# says which they are (money.money_bases, by name); MONEY_BASES are their indexes where a save doesn't say.
 MONEY_GROUP = '$0x97232209'
-MONEY_BASES = (money.STAT_CHECKING, money.STAT_CASH_PLUS_CHECKING, money.STAT_SAVINGS, 265)
+MONEY_BASES = (money.STAT_CHECKING, money.STAT_CASH_PLUS_CHECKING, money.STAT_SAVINGS, money.STAT_CASH)
 VAL_RE = re.compile(rb'"\$0x450ce2f0":(?:\{"\$content":"[a-z0-9_]+","\$data":)?\[')
 
 _BASE_NAMES = {joaat(n): n for n in statnames.BASE_NAMES}
@@ -84,8 +90,17 @@ def table_names(tables):
     return {'base': base, 'qual': qual, 'owner': owner, 'inferred': inferred}
 
 
-def is_protected(group, base_index):
-    return group == MONEY_GROUP and base_index in MONEY_BASES
+def money_bases(names=None):
+    """The base indexes of the stats money.py keeps in step, in a save whose base-name table is names (tables['base']):
+    found by name, as money.py finds them; MONEY_BASES without the table."""
+    if names is None:
+        return MONEY_BASES
+    return tuple(i for i in money.money_bases(names).values() if i is not None)
+
+
+def is_protected(group, base_index, bases=MONEY_BASES):
+    """Whether a stats row is one of money.py's mirrors, which are never edited here. bases: money_bases() of the save."""
+    return group == MONEY_GROUP and base_index in bases
 
 
 def _fmt(t, v):
@@ -164,6 +179,7 @@ EARN_SOURCES = {joaat(q) for q in ('tasks', 'robberies', 'safe', 'till', 'pickup
 def _apply_stats(txt, changes, *, level_targets=None):
     import physique
     groups, tables = stat_rows(txt)
+    prot = money_bases(tables['base'])
     final, explicit_total, log = {}, set(), []
     for ch in changes:
         g = ch.get('group')
@@ -175,7 +191,7 @@ def _apply_stats(txt, changes, *, level_targets=None):
             raise SaveError('stale_item')
         if not _same(G['type'], G['value'][r], ch['value']):
             raise SaveError('stale_item')
-        if is_protected(g, G['base'][r]):
+        if is_protected(g, G['base'][r], prot):
             raise SaveError('protected_stat')
         nv = coerce(G['type'], ch['newValue'])
         if level_targets is not None and tables['base'][G['base'][r]] == physique.CURRENT_LEVEL:
@@ -324,8 +340,11 @@ def _apply_ammo(txt, changes):
 
 # ---------------------------------------------------------------- whole-file
 def apply(b, edits, *, task_reference=None):
-    """edits: {'money': [...], 'ammo': [...], 'stats': [...], 'guns': {...}, 'completion': {...}, 'world': {...}} applied to
-    the original file -> (bytes, log). 'guns' is guns.py's choice ({'lucia': [...], 'jason': [...]}); 'completion' holds
+    """edits: {'money': [...], 'ammo': [...], 'stats': [...], 'guns': {...}, 'items': {...}, 'consumables': {...},
+    'outfits': {...}, 'completion': {...}, 'world': {...}} applied to the original file -> (bytes, log). 'guns' is guns.py's
+    choice ({'lucia': [...], 'jason': [...]}); 'items' is items.py's ({'add': [{'owner', 'item', 'gun'}]}, the Wardrobe and
+    gear section); 'consumables' is consumables.py's ({'lucia': [...] | 'all', 'jason': ...}, the Ammo tab); 'outfits' is
+    outfits.py's ({'lucia': [outfit ids] | 'all', 'jason': ...}, the Wardrobe's Saved outfits); 'completion' holds
     one choice per Completion part, 'cheats' (challenges.apply_cheats: {'cheats': 'all' | [ids], 'story_flag': bool}, or
     the older {'trackers': ...}) among them; 'world' holds world.py's time, health
     and armour, player.py's 'lucia', 'jason' and 'relationship', levels.py's 'levels', growth.py's 'growth' and fog.py's
@@ -342,6 +361,15 @@ def apply(b, edits, *, task_reference=None):
         except Exception as e:                       # a path that no longer exists, for example
             raise SaveError('stale_item') from e
         log += rlog
+    if edits.get('garage'):                          # vehicles and properties, garage.py's choice ({'add': [...], 'properties':
+        import garage                                # {'give': [...]}, 'experimental': bool}); before the Completion parts too
+        try:
+            b, glog = garage.apply(b, edits['garage'])
+        except SaveError:
+            raise
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            raise SaveError('bad_request') from e
+        log += glog
     if edits.get('guns'):                            # before the Completion parts: its compendium entries count there too
         import guns
         try:
@@ -351,6 +379,33 @@ def apply(b, edits, *, task_reference=None):
         except (KeyError, ValueError, TypeError, IndexError) as e:
             raise SaveError('bad_request') from e
         log += glog
+    if edits.get('items'):                           # after the guns (a gun both add is the guns' one) and before Completion, for the compendium
+        import items
+        try:
+            b, ilog = items.apply(b, edits['items'])
+        except SaveError:
+            raise
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            raise SaveError('bad_request') from e
+        log += ilog
+    if edits.get('consumables'):                     # Lucia's and Jason's consumables, to the most a character carries (issue #44)
+        import consumables
+        try:
+            b, clog = consumables.apply(b, edits['consumables'])
+        except SaveError:
+            raise
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            raise SaveError('bad_request') from e
+        log += clog
+    if edits.get('outfits'):                         # saved outfits from two finished saves into empty outfit slots (experimental);
+        import outfits                               # after the Wardrobe items, so it adds only the garments still missing
+        try:
+            b, olog = outfits.apply(b, edits['outfits'])
+        except SaveError:
+            raise
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            raise SaveError('bad_request') from e
+        log += olog
     comp = edits.get('completion') or {}
     if comp:
         import compendium, discovery, challenges, gyms, activities, checklist, robberies, fencing, activities2, hoops, vehicles_compendium
@@ -406,42 +461,40 @@ def apply(b, edits, *, task_reference=None):
                 except (KeyError, ValueError, TypeError, IndexError) as e:
                     raise SaveError('bad_request') from e
                 log += plog
-    if edits.get('vehicles'):
-        import vehicle_editor
-        try:
-            b, vlog = vehicle_editor.apply(b, edits['vehicles'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
-        log += vlog
     return b, log
 
 
 def _apply_core(b, edits):
-    log = []
+    """Ammo, money and stats, in that order. An ammo edit names its inventory row by index, as the save was read, and
+    money.patch can take rows out of an inventory (the bank's repair), which moves the rows after them: the ammo goes in
+    first. The log lists the money first, as before."""
+    alog, mlog, slog = [], [], []
+    if edits.get('ammo'):                       # quantities of rows the save has, changed in place
+        b, alog = _apply_section(b, money.SEC_INV, _apply_ammo, edits['ammo'])
     if edits.get('money'):
         try:
             b, mlog = money.patch(b, edits['money'])
         except money.SaveError as e:
             raise SaveError(str(e))
-        log += [dict(x, what='money' if x.get('what') == 'inventory' else x.get('what')) for x in mlog]
-    if not edits.get('ammo') and not edits.get('stats'):
-        return b, log
+        mlog = [dict(x, what='money' if x.get('what') == 'inventory' else x.get('what')) for x in mlog]
+    if edits.get('stats'):
+        b, slog = _apply_section(b, money.SEC_STAT, _apply_stats, edits['stats'])
+    return b, mlog + alog + slog
+
+
+def _apply_section(b, sec_hash, fn, changes):
+    """fn(section text, changes) -> (text, log) on one section of the file -> (bytes, log)."""
     ents, secs, gaps, head, tail = money._load(b)
     try:
-        if edits.get('ammo'):
-            i = money._sec(ents, money.SEC_INV)
-            secs[i], alog = _apply_ammo(secs[i], edits['ammo'])
-            log += alog
-        if edits.get('stats'):
-            i = money._sec(ents, money.SEC_STAT)
+        i = money._sec(ents, sec_hash)
+        if fn is _apply_stats:
             import physique
             levels = {}
-            secs[i], slog = _apply_stats(secs[i], edits['stats'], level_targets=levels)
+            secs[i], log = fn(secs[i], changes, level_targets=levels)
             if levels:
-                slog += physique.sync(ents, secs, levels)
-            log += slog
+                log += physique.sync(ents, secs, levels)
+        else:
+            secs[i], log = fn(secs[i], changes)
         return money._rebuild(head, ents, secs, gaps, tail, len(b)), log
     except (KeyError, ValueError, IndexError, TypeError) as e:
         raise SaveError('bad_request') from e
@@ -638,6 +691,7 @@ SPEC_MAX = {
 def featured(sec_txt):
     """Featured stats present in this save, with the exact rows to edit."""
     groups, tables = stat_rows(sec_txt)
+    prot = money_bases(tables['base'])
     bidx = {h: i for i, h in enumerate(tables['base'])}
     qidx = {h: i for i, h in enumerate(tables['qual'])}
     where = {}
@@ -656,7 +710,7 @@ def featured(sec_txt):
                 continue
             g, r = loc
             G = groups[g]
-            if is_protected(g, b):
+            if is_protected(g, b, prot):
                 continue
             entries.append({'owner': o, 'group': g, 'row': r, 'base': b, 'qual': q, 'type': G['type'], 'value': G['value'][r]})
         if not entries:
@@ -695,7 +749,7 @@ def stats_table(sec_txt):
     return {'groups': [{'key': g, 'type': G['type'], 'base': G['base'], 'qual': G['qual'], 'owner': G['owner'], 'value': G['value']}
                        for g, G in groups.items() if G['value']],
             'names': names, 'labels': labels, 'means': means,
-            'protected': {MONEY_GROUP: list(MONEY_BASES)}}
+            'protected': {MONEY_GROUP: list(money_bases(A))}}
 
 
 # ---------------------------------------------------------------- stunts (Completion tab)

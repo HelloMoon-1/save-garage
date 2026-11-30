@@ -72,6 +72,8 @@ def _table():
             put(h, 'collectible', name=prefix + suffix)
     for car, h in c2.WYMAN.items():
         put(h, 'collectible', name='wyman%svehicle' % car)
+    for h in c2.KENTON_TREASURES:                  # keys not cracked; what they are is known
+        put(h, 'collectible', label='Kenton treasure')
     for h, n in savekeys.KEY_NAMES.items():
         put(h, 'key', name=n)
     for h, n in savekeys.SECTION_NAMES.items():
