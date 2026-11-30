@@ -957,6 +957,7 @@
       for (const c of a.vehicles) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
     } else if (a.vehicles && typeof a.vehicles === 'object') {
       for (const c of a.vehicles.edits || []) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
+      d.vehicles.park = [...(a.vehicles.park || [])];
       d.vehicles.add = [...(a.vehicles.add || [])];
       d.vehicles.replace = [...(a.vehicles.replace || [])];
     }
@@ -978,18 +979,20 @@
   // the BuckMe limit fix for this bank field: its change carries repair: true, and stays a change at the same amount
   const repairOn = (file, key) => !!draftOf(file).repairOn?.[key];
   const vehPayload = v => {
+    if (v?.park?.length) return {park: v.park, ...(v.replace?.length ? {replace: v.replace} : {})};
     if (v?.replace?.length) return {replace: v.replace};
     const edits = Object.values(v?.edits || {}), add = [...(v?.add || [])];
     return edits.length || add.length ? {edits, add} : null;
   };
   const vehKey = v => {
     if (!v) return '';
+    if (v.park?.length) return JSON.stringify([v.park, v.replace || []]);
     if (v.replace?.length) return JSON.stringify(v.replace);
     const edits = Array.isArray(v) ? v : Object.values(v.edits || {});
     const add = Array.isArray(v) ? [] : [...(v.add || [])].sort();
     return JSON.stringify([edits.map(c => [c.row, c.newValue ?? c.value, !!c.repairLights, !!c.resetCondition, !!c.resetNormalized]).sort(), add]);
   };
-  const vehCount = v => Array.isArray(v) ? v.length : Object.keys(v?.edits || {}).length + (v?.add || []).length + (v?.replace || []).length;
+  const vehCount = v => Array.isArray(v) ? v.length : Object.keys(v?.edits || {}).length + (v?.add || []).length + (v?.replace || []).length + (v?.park || []).length;
   const draftList = d => ({money: Object.values(d.money), ammo: Object.values(d.ammo), stats: Object.values(d.stats), world: {...(d.world || {})},
                            raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {})), vehicles: vehPayload(d.vehicles)});
   // the Completion parts the 100% checklist counts, one change each
@@ -2299,18 +2302,36 @@
 
   function panelGarage(slot) {
     const report = S.veh[slot.file];
-    const selected = draftOf(slot.file).vehicles?.replace || [];
+    const draft = draftOf(slot.file).vehicles;
+    const replaces = draft.replace || [], additions = draft.park || [];
     const title = '<div class="section-head"><h2>Garage</h2></div>';
     if (report.problem) return title + failed('save_vehicle_layout');
-    if (!report.garageSlots?.length) return title + '<p>No parked vehicle slots found.</p>';
-    return title + '<p>Choose a parked slot and its replacement. Recognized fuel tanks will be refilled.</p>' +
-      report.garageSlots.map(s => {
-        const current = selected.find(c => c.key === s.key)?.model || '';
-        const options = report.catalog.filter(v => !v.owned && !selected.some(c => c.key !== s.key && c.model === v.id))
-          .map(v => `<option value="${esc(v.id)}" ${v.id === current ? 'selected' : ''}>${esc(v.class)} · ${esc(v.label)}</option>`).join('');
-        return `<label class="cell"><strong>${esc(T('Garage'))} #${s.row + 1} · ${esc(s.label)}</strong><select data-garage-slot="${esc(s.key)}">
-          <option value="">${esc(T('Keep current vehicle'))}</option>${options}</select></label>`;
-      }).join('');
+    const slots = report.garageSlots || [];
+    const groups = (report.garages || []).map((g, i) => ({
+      ...g, name: `${i + 1}. ${g.label} · ${T(g.impound ? 'Impound' : g.ambient ? 'Ambient garage' : 'Garage')}`,
+      slots: slots.filter(s => s.inventory === g.inventory && g.occupied.includes(s.row))
+    }));
+    const other = slots.filter(s => !groups.some(g => g.slots.includes(s)));
+    if (other.length) groups.push({id: 'other', name: T('Other parked vehicles'), slots: other, free: [], occupied: other.map(s => s.row)});
+    if (!groups.length) return title + '<p>No parked vehicle slots found.</p>';
+    const selected = groups.find(g => g.id === S.garageSelection?.[slot.file]) || groups[0];
+    const options = current => report.catalog.filter(v => !v.owned && (current === v.id ||
+      ![...replaces, ...additions].some(c => c.model === v.id))).map(v =>
+      `<option value="${esc(v.id)}" ${v.id === current ? 'selected' : ''}>${esc(v.class)} · ${esc(v.label)}</option>`).join('');
+    const choices = selected.slots.map(s => {
+      const current = replaces.find(c => c.key === s.key)?.model;
+      const pos = selected.positions?.[s.row];
+      return `<label class="cell"><strong>${esc(T('Replace vehicle'))}${pos == null ? '' : ' #' + (pos + 1)} · ${esc(s.label)}</strong><select data-garage-slot="${esc(s.key)}">
+        <option value="">${esc(T('Keep current vehicle'))}</option>${options(current)}</select></label>`;
+    });
+    for (const pos of selected.free) {
+      const current = additions.find(c => c.garage === selected.id && c.position === pos)?.model;
+      choices.push(`<label class="cell"><strong>${esc(T('Add to empty space'))} #${pos + 1}</strong>
+        <select data-garage-id="${esc(selected.id)}" data-parking-position="${pos}"><option value="">${esc(T('Leave empty'))}</option>${options(current)}</select></label>`);
+    }
+    return title + `<label class="cell"><strong>${esc(T('Choose a garage'))}</strong><select data-select-garage>${groups.map(g =>
+      `<option value="${esc(g.id)}" ${g === selected ? 'selected' : ''}>${esc(g.name)} (${g.occupied.length} / ${g.occupied.length + g.free.length})</option>`).join('')}</select></label>`
+      + choices.join('') + (selected.occupied.length > selected.slots.length ? '<p>Some occupied spaces cannot be edited.</p>' : '');
   }
 
   function panelTrophies(s) {
@@ -2937,6 +2958,9 @@
     const gunList = Object.entries(d.guns || {}).filter(([, v]) => (v || []).length)
       .map(([k, v]) => ({label: `Guns added (${k === 'lucia' ? 'Lucia' : 'Jason'})`, value: '', newValue: v.length}));
     const vehList = [
+      ...(d.vehicles?.park || []).map(c => ({label: T('Add to empty space'),
+        value: (S.veh[s.file]?.garages?.find(g => g.id === c.garage)?.label || c.garage) + ' #' + (c.position + 1),
+        newValue: S.veh[s.file]?.catalog?.find(x => x.id === c.model)?.label || c.model})),
       ...(d.vehicles?.replace || []).map(c => ({label: T('Garage'), value: S.veh[s.file]?.garageSlots?.find(x => x.key === c.key)?.label || c.key,
         newValue: S.veh[s.file]?.catalog?.find(x => x.id === c.model)?.label || c.model})),
       ...Object.values(d.vehicles?.edits || {}).map(c => ({
@@ -3642,13 +3666,25 @@
       return;
     }
     if (el.hasAttribute('data-map-reference')) { importMapReference(S.slot, el.files[0]); el.value = ''; return; }
+    if (el.hasAttribute('data-select-garage')) {
+      (S.garageSelection ??= {})[S.slot] = el.value;
+      S.mainKey = ''; renderMain(); return;
+    }
+    if (el.dataset.garageId) {
+      const garage = el.dataset.garageId, position = Number(el.dataset.parkingPosition);
+      const d = draftOf(S.slot);
+      const park = (d.vehicles.park || []).filter(c => c.garage !== garage || c.position !== position);
+      if (el.value) park.push({garage, position, model: el.value});
+      d.vehicles = {replace: d.vehicles.replace || [], park, edits: {}, add: []};
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts(); return;
+    }
     if (el.dataset.garageSlot) {
       const slot = S.veh[S.slot]?.garageSlots.find(s => s.key === el.dataset.garageSlot);
       if (!slot) return;
       const d = draftOf(S.slot);
       const choices = (d.vehicles?.replace || []).filter(c => c.key !== slot.key);
       if (el.value) choices.push({key: slot.key, guid: slot.guid, crc: slot.crc, model: el.value});
-      d.vehicles = {replace: choices, edits: {}, add: []};
+      d.vehicles = {replace: choices, park: d.vehicles.park || [], edits: {}, add: []};
       S.mainKey = ''; renderMain(); renderPending(); renderCounts();
     }
     if (el.dataset.gun && el.type === 'checkbox') onGun(el);

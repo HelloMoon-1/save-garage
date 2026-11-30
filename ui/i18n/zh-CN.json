@@ -1,4 +1,12 @@
 {
+"Impound": "扣押场",
+"Ambient garage": "场景车库",
+"Other parked vehicles": "其他已停放载具",
+"Replace vehicle": "替换载具",
+"Add to empty space": "添加到空车位",
+"Leave empty": "保留空位",
+"Choose a garage": "选择车库（已占用 / 已识别车位）",
+"Some occupied spaces cannot be edited.": "此车库有部分已占用车位无法编辑。",
 "Keep current vehicle": "保留原载具",
 "No parked vehicle slots found.": "该存档没有可替换的已停放载具槽位。",
 "Choose a parked slot and its replacement. Recognized fuel tanks will be refilled.": "选择已停放的载具槽位，再选择替换车型。保存时会加满可识别的油箱。",

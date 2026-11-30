@@ -215,6 +215,55 @@ def read_text(text):
     return {'feature': FEATURE, 'records': out, 'risk': 'experimental'}
 
 
+# Garage objects are nested under a container and its property in the main inventory.
+GARAGE_TYPES = {money.joaat(name): (name, count) for name, count in
+                [('garage_01', 1), ('garage_02', 2), ('garage_03', 3),
+                 ('garage_impound_01', 1), ('garage_impound_02', 2)]}
+PARKING_IDS = [money.joaat(f'slotid_vehicle_{i}') for i in range(40)]
+
+
+def garages(inv_text):
+    import itemnames
+    labels = {money.joaat(name): name for name in itemnames.ITEM_NAMES}
+    inventories = json.loads(inv_text)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
+    result = []
+    for nth, inventory in enumerate(inventories):
+        table = inventory.get(K_VEHICLES_LIST) or {}
+        if tuple(table) != VEHICLE_COLUMNS:
+            continue
+        v = money._inventory(inv_text, nth)
+        by_guid = {g: i for i, g in enumerate(v['guid'])}
+        def parent(row):
+            p = v['parent'][row]
+            return by_guid.get(v['parents'][p]) if 0 <= p < len(v['parents']) else None
+        parent_ids = money._data(table[VEHICLE_COLUMNS[1]])
+        positions = money._data(table[VEHICLE_COLUMNS[3]])
+        for row, h in enumerate(v['item']):
+            kind = GARAGE_TYPES.get(_u32(h))
+            if not kind or _u32(v['slot'][row]) != money.joaat('slotid_garage'):
+                continue
+            container = parent(row)
+            prop = parent(container) if container is not None else None
+            if prop is None:
+                continue
+            guid = v['guid'][row]
+            occupied = [i for i,p in enumerate(parent_ids)
+                        if 0 <= p < len(v['parents']) and v['parents'][p] == guid]
+            used = {_u32(positions[i]) for i in occupied}
+            prop_hash = _u32(v['item'][prop])
+            label = labels.get(prop_hash, f'0x{prop_hash:08x}').removeprefix('property_').replace('_', ' ')
+            impound = 'impound' in kind[0]
+            ambient = _u32(v['slot'][container]) != money.joaat('slotid_garage_container')
+            limit = max([kind[1], *(PARKING_IDS.index(x)+1 for x in used if x in PARKING_IDS)])
+            result.append(dict(id=f'{nth}:{guid}', inventory=nth, guid=str(guid), label=label,
+                               ambient=ambient, impound=impound, occupied=occupied, property=prop_hash,
+                               positions={i: PARKING_IDS.index(_u32(positions[i])) for i in occupied
+                                          if _u32(positions[i]) in PARKING_IDS},
+                               free=[i for i in range(limit) if PARKING_IDS[i] not in used]
+                               if used.issubset(PARKING_IDS) else []))
+    return result
+
+
 def garage_slots(inv, records):
     """Join parked inventory rows to their saved vehicle by SaveKey, not by list order."""
     inventories = json.loads(inv)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
@@ -256,7 +305,7 @@ def phone_list(inv):
     return items, flying
 
 
-def replace_slots(b, choices):
+def replace_slots(b, choices, reserved_items=()):
     if not isinstance(choices, list) or not choices or len(choices) > VEHICLE_LIMIT:
         raise fl.FeatureError('bad_request')
     save = fl.Save(b)
@@ -271,7 +320,7 @@ def replace_slots(b, choices):
     inventory_spans = list(fl.elements(inv, inventory_array))
     used_keys = {_u32(row[ID]) for row in rows}
     original_items, flying_count = phone_list(inv)
-    occupied_items = original_items.copy()
+    occupied_items = original_items.union(reserved_items)
     for choice in choices:
         if not isinstance(choice, dict) or not isinstance(choice.get('model'), str):
             raise fl.FeatureError('bad_request')
@@ -363,13 +412,14 @@ def read(b):
     try:
         save = fl.Save(b)
         report = read_text(save.text(SEC))
+        report['garages'] = garages(save.text(money.SEC_INV))
         report['garageSlots'] = garage_slots(save.text(money.SEC_INV), report['records'])
         pool = None
         try:
             pool = _find_vehicle_pool(save.text(money.SEC_INV))
         except Exception:
             pool = None
-        if pool or report['garageSlots']:
+        if pool or report['garageSlots'] or report['garages']:
             owned_models = {int(r['modelHash'], 16) for r in report['records'] if r.get('modelHash')}
             registered, _ = phone_list(save.text(money.SEC_INV))
             catalog = []
@@ -431,8 +481,43 @@ def _derive_plate(key, used_plates):
         seed = (seed + 1) & U32
 
 
-def apply(b, changes):
+def apply(b, changes, *, parking=None, reserved_items=()):
     """changes: list of record edits OR {'edits': [...], 'add': ['carbonrs', ...]} -> (new bytes, log)."""
+    if isinstance(changes, dict) and 'park' in changes:
+        parks = changes['park']
+        if (set(changes) - {'park', 'replace'} or not isinstance(parks, list)
+                or not parks or len(parks) > VEHICLE_LIMIT):
+            raise fl.FeatureError('bad_request')
+        if 'replace' in changes and not isinstance(changes['replace'], list):
+            raise fl.FeatureError('bad_request')
+        reserved = set()
+        for c in parks:
+            if not isinstance(c, dict) or not isinstance(c.get('model'), str):
+                raise fl.FeatureError('bad_request')
+            recipe = vehicledata.STOCK_BUILDS.get(vehicledata.MODEL_BY_ID.get(c['model']))
+            if not recipe:
+                raise fl.FeatureError('unknown_vehicle')
+            if not recipe[3]:
+                reserved.add(recipe[2])
+        result, log = replace_slots(b, changes['replace'], reserved) if changes.get('replace') else (b, [])
+        for c in parks:
+            if not isinstance(c.get('garage'), str) or type(c.get('position')) is not int:
+                raise fl.FeatureError('bad_request')
+            dest = next((g for g in garages(fl.Save(result).text(money.SEC_INV)) if g['id'] == c['garage']), None)
+            if not dest or c['position'] not in dest['free']:
+                raise fl.FeatureError('stale_item')
+            dest['position'] = c['position']
+            result, added = apply(result, {'add': [c['model']]}, parking=dest, reserved_items=reserved)
+            if not added:
+                raise fl.FeatureError('unknown_vehicle')
+            report = read(result)
+            group = next((g for g in report.get('garages', []) if g['id'] == dest['id']), None)
+            if not group or not any(s['inventory'] == group['inventory'] and s['model'] == c['model']
+                                    and group['positions'].get(s['row']) == c['position']
+                                    for s in report['garageSlots']):
+                raise fl.FeatureError('verify_failed')
+            log.extend(added)
+        return result, log
     if isinstance(changes, dict) and 'replace' in changes:
         if any(changes.get(k) for k in ('add', 'edits')) or set(changes) - {'replace','edits','add'}:
             raise fl.FeatureError('bad_request')
@@ -534,7 +619,19 @@ def apply(b, changes):
             if not all(isinstance(x, str) for x in adds):
                 raise fl.FeatureError('bad_request')
             inv_text = save.text(money.SEC_INV)
-            pool = _find_vehicle_pool(inv_text)
+            if parking is None:
+                pool = _find_vehicle_pool(inv_text)
+            else:
+                nth = parking['inventory']
+                inv_text, parent = money._parent_index(inv_text, nth, int(parking['guid']))
+                inventory = json.loads(inv_text)[fl.CODE][fl.key(money.SEC_INV)][K_INVS][nth]
+                table = inventory[K_VEHICLES_LIST]
+                keys = money._data(table[VEHICLE_COLUMNS[11]])
+                registered, flying_count = phone_list(inv_text)
+                pool = dict(nth=nth, parent_idx=parent, rows=len(keys), existing_keys={_u32(k) for k in keys},
+                            existing_items=registered, free_slots=VEHICLE_LIMIT-len(keys),
+                            items_free=money.ITEM_LIMIT-money.ITEM_RESERVE-money._inventory(inv_text,nth)['items_n'],
+                            signed=any(k < 0 for k in keys), radio=0)
             if not pool:
                 raise fl.FeatureError('vehicle_layout')
             want_models = []
@@ -550,7 +647,7 @@ def apply(b, changes):
                 if mh not in want_models:
                     want_models.append(mh)
             owned_models = {int(r['modelHash'], 16) for r in info.values() if r.get('modelHash')}
-            to_add = [mh for mh in want_models if mh not in owned_models and vehicledata.STOCK_BUILDS[mh][2] not in pool['existing_items']]
+            to_add = [mh for mh in want_models if mh not in owned_models and ((parking is not None and vehicledata.STOCK_BUILDS[mh][3]) or vehicledata.STOCK_BUILDS[mh][2] not in pool['existing_items'])]
             if len(to_add) > pool['free_slots']:
                 raise fl.FeatureError('vehicle_limit')
             if len(to_add) > pool['items_free']:
@@ -605,6 +702,21 @@ def apply(b, changes):
                     '$0x953769aa': b'true',
                     '$0x6a775761': _fmt_int(pool['radio'], s_flag),
                 }
+                if parking:
+                    spot = PARKING_IDS[parking['position']]
+                    if air:
+                        item = next((b[2] for b in vehicledata.STOCK_BUILDS.values() if not b[3] and b[4]
+                                     and b[2] not in registered and b[2] not in reserved_items), None)
+                        if item is None:
+                            raise fl.FeatureError('vehicle_limit')
+                        row_vals[VEHICLE_COLUMNS[2]] = _fmt_int(item, s_flag)
+                        row_vals[VEHICLE_COLUMNS[9]] = _fmt_int(FLYING, s_flag)
+                        row_vals[VEHICLE_COLUMNS[10]] = _fmt_int(FLYING_WORDS[flying_count % len(FLYING_WORDS)], s_flag)
+                    row_vals[VEHICLE_COLUMNS[3]] = _fmt_int(spot, s_flag)
+                    row_vals[VEHICLE_COLUMNS[5]] = b'false'
+                    if not parking['impound']:
+                        row_vals[VEHICLE_COLUMNS[7]] = _fmt_int(spot, s_flag)
+                        row_vals[VEHICLE_COLUMNS[14]] = _fmt_int(parking['property'], s_flag)
                 inv_text, _ = _append_vehicle_row(inv_text, pool['nth'], row_vals)
                 log.append({'what': 'vehicle', 'label': 'Vehicle added (%s)' % name, 'from': '', 'to': plate})
             if new_rec_chunks:
