@@ -215,16 +215,124 @@ def read_text(text):
     return {'feature': FEATURE, 'records': out, 'risk': 'experimental'}
 
 
+def garage_slots(inv, records):
+    """Join parked inventory rows to their saved vehicle by SaveKey, not by list order."""
+    inventories = json.loads(inv)[fl.CODE][fl.key(money.SEC_INV)][K_INVS]
+    by_key = {r['id']: r for r in records if r.get('crcValid') and r.get('layout')}
+    slots = []
+    references = Counter()
+    for n, inventory in enumerate(inventories):
+        table = inventory.get(K_VEHICLES_LIST, {})
+        cols = {k: a if isinstance(a, list) else a.get('$data', []) for k, a in table.items()}
+        keys = cols.get(VEHICLE_COLUMNS[11], [])
+        references.update(f'{_u32(k):08x}' for k in keys)
+        if set(cols) != set(VEHICLE_COLUMNS) or any(len(c) != len(keys) for c in cols.values()):
+            continue
+        for row, key in enumerate(keys):
+            ident = f'{_u32(key):08x}'
+            rec = by_key.get(ident)
+            if rec and cols[VEHICLE_COLUMNS[5]][row] is False:
+                slots.append(dict(inventory=n, row=row, key=ident, crc=rec['crc'], record=rec['row'],
+                                  label=rec['label'] or ident, model=rec['model'], guid=str(cols[VEHICLE_COLUMNS[0]][row])))
+    return [slot for slot in slots if references[slot['key']] == 1
+            and sum(r['id'] == slot['key'] for r in records) == 1]
+
+
+def replace_slots(b, choices):
+    if not isinstance(choices, list) or not choices or len(choices) > VEHICLE_LIMIT:
+        raise fl.FeatureError('bad_request')
+    save = fl.Save(b)
+    inv = save.text(money.SEC_INV)
+    text = save.text(SEC)
+    records = read_text(text)['records']
+    slots = {s['key']: s for s in garage_slots(inv, records)}
+    used = {r['model'] for r in records}
+    _, rows = _records(text)
+    spans = list(fl.elements(text, fl.walk(text, *PATH)[0]))
+    inventory_array, _ = fl.walk(inv, fl.CODE, fl.key(money.SEC_INV), K_INVS)
+    inventory_spans = list(fl.elements(inv, inventory_array))
+    used_keys = {_u32(row[ID]) for row in rows}
+    for start, _ in inventory_spans:
+        for col, pos, _ in fl.members(inv, start):
+            if col == K_VEHICLES_LIST:
+                for field, array, _ in fl.members(inv, pos):
+                    if field == VEHICLE_COLUMNS[11]:
+                        used_keys.update(_u32(int(k)) for k in fl.typed_values(inv, array)[1])
+    result_keys = {}
+    inv_patches, rec_patches, logs = [], [], []
+    used_plates = {r['plate'] for r in records if r.get('plate')}
+    for choice in choices:
+        if not isinstance(choice, dict) or not all(isinstance(choice.get(k), str) for k in ('key', 'crc', 'guid', 'model')):
+            raise fl.FeatureError('bad_request')
+        slot = slots.pop(choice['key'], None)
+        if not slot or (slot['crc'], slot['guid']) != (choice['crc'], choice['guid']):
+            raise fl.FeatureError('stale_item')
+        model = choice['model']
+        mh = vehicledata.MODEL_BY_ID.get(model)
+        if mh not in vehicledata.STOCK_BUILDS or model in used:
+            raise fl.FeatureError('unknown_vehicle')
+        used.add(model)
+        spec, cfg, item, _, _, preset, parts = vehicledata.STOCK_BUILDS[mh]
+        idx = slot['record']
+        old = _payload(rows[idx])
+        footer = struct.unpack_from('<I', old, len(old) - 8)[0]
+        key = money.joaat(f"{slot['key']}:{model}")
+        while not key or key in used_keys:
+            key = (key + 1) & U32
+        used_keys.add(key)
+        result_keys[slot['key']] = f'{key:08x}'
+        plate = _derive_plate(key, used_plates)
+        data = vb.build_stock_record(spec, mh, parts, plate, footer)
+        record = dict(rows[idx])
+        record[ID] = _s32(key) if record[ID] < 0 else key
+        record[CRC] = _s32(zlib.crc32(data)) if record[CRC] < 0 else zlib.crc32(data)
+        record[BYTES] = {'$content': 'char_array', '$data': list(data)}
+        rec_patches.append((*spans[idx], json.dumps(record, separators=(',', ':')).encode()))
+        # Update both ends of the SaveKey link. Preserve the slot GUID and parking metadata.
+        table = next(a for col, a, _ in fl.members(inv, inventory_spans[slot['inventory']][0])
+                     if col == K_VEHICLES_LIST)
+        values = dict(zip((VEHICLE_COLUMNS[i] for i in (2, 8, 11, 16)), (item, cfg, key, preset)))
+        for col, start, _ in fl.members(inv, table):
+            if col in values:
+                arr, _ = next((a,z) for k,a,z in fl.members(inv,start) if k == '$data')
+                a,z = list(fl.elements(inv, arr))[slot['row']]
+                inv_patches.append((a,z,_fmt_int(values[col], int(inv[a:z]) < 0)))
+        logs.append({'what':'vehicle', 'label':'Garage slot ' + str(slot['row'] + 1), 'from':slot['label'], 'to':vehicledata.MODELS[mh][1]})
+    replaced = {r['row'] for r in records if r['id'] in result_keys}
+    for rec in records:
+        idx = rec['row']
+        if idx in replaced or not rec.get('normalizedResettable'):
+            continue
+        raw = bytearray(_payload(rows[idx]))
+        offset, _ = vb.normalized_candidate(vb.parse(raw))
+        struct.pack_into('<f', raw, offset, 1.0)
+        record = dict(rows[idx])
+        crc = zlib.crc32(raw)
+        record[CRC] = _s32(crc) if record[CRC] < 0 else crc
+        record[BYTES] = {'$content': 'char_array', '$data': list(raw)}
+        rec_patches.append((*spans[idx], json.dumps(record, separators=(',', ':')).encode()))
+    for section, original, patches in ((SEC,text,rec_patches),(money.SEC_INV,inv,inv_patches)):
+        for a,z,value in sorted(patches, reverse=True):
+            original = original[:a] + value + original[z:]
+        save.set_text(section, original)
+    out = save.build()
+    actual = {s['key']:s for s in read(out)['garageSlots']}
+    if any(actual.get(result_keys[c['key']], {}).get('model') != c['model'] for c in choices):
+        raise fl.FeatureError('verify_failed')
+    return out, logs
+
+
 def read(b):
     try:
         save = fl.Save(b)
         report = read_text(save.text(SEC))
+        report['garageSlots'] = garage_slots(save.text(money.SEC_INV), report['records'])
         pool = None
         try:
             pool = _find_vehicle_pool(save.text(money.SEC_INV))
         except Exception:
             pool = None
-        if pool:
+        if pool or report['garageSlots']:
             owned_models = {int(r['modelHash'], 16) for r in report['records'] if r.get('modelHash')}
             catalog = []
             for mh, (spec, cfg, item, air, sure, preset, _parts) in vehicledata.STOCK_BUILDS.items():
@@ -234,11 +342,11 @@ def read(b):
                 mid, name, cls, road = info
                 catalog.append({
                     'id': mid, 'modelHash': f'{mh:08x}', 'label': name, 'class': cls,
-                    'air': air, 'sure': sure, 'owned': mh in owned_models or item in pool['existing_items'],
+                    'air': air, 'sure': sure, 'owned': mh in owned_models,
                 })
             catalog.sort(key=lambda x: (x['class'], x['label']))
-            report['canAdd'] = pool['free_slots'] > 0 and pool['items_free'] > 0
-            report['pool'] = {'count': pool['rows'], 'limit': VEHICLE_LIMIT, 'free': pool['free_slots']}
+            report['canAdd'] = pool is not None and pool['free_slots'] > 0 and pool['items_free'] > 0
+            report['pool'] = {'count': pool['rows'], 'limit': VEHICLE_LIMIT, 'free': pool['free_slots']} if pool else None
             report['catalog'] = catalog
         else:
             report['canAdd'] = False
@@ -287,6 +395,10 @@ def _derive_plate(key, used_plates):
 
 def apply(b, changes):
     """changes: list of record edits OR {'edits': [...], 'add': ['carbonrs', ...]} -> (new bytes, log)."""
+    if isinstance(changes, dict) and 'replace' in changes:
+        if any(changes.get(k) for k in ('add', 'edits')) or set(changes) - {'replace','edits','add'}:
+            raise fl.FeatureError('bad_request')
+        return replace_slots(b, changes['replace'])
     if isinstance(changes, list):
         edits, adds = changes, []
     elif isinstance(changes, dict):

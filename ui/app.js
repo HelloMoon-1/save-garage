@@ -958,6 +958,7 @@
     } else if (a.vehicles && typeof a.vehicles === 'object') {
       for (const c of a.vehicles.edits || []) if (c && c.row != null) d.vehicles.edits[c.row] = JSON.parse(JSON.stringify(c));
       d.vehicles.add = [...(a.vehicles.add || [])];
+      d.vehicles.replace = [...(a.vehicles.replace || [])];
     }
     for (const c of a.raw || []) d.raw[rawKey(c.section, c.path)] = c;
     for (const c of a.money || []) {
@@ -977,16 +978,18 @@
   // the BuckMe limit fix for this bank field: its change carries repair: true, and stays a change at the same amount
   const repairOn = (file, key) => !!draftOf(file).repairOn?.[key];
   const vehPayload = v => {
+    if (v?.replace?.length) return {replace: v.replace};
     const edits = Object.values(v?.edits || {}), add = [...(v?.add || [])];
     return edits.length || add.length ? {edits, add} : null;
   };
   const vehKey = v => {
     if (!v) return '';
+    if (v.replace?.length) return JSON.stringify(v.replace);
     const edits = Array.isArray(v) ? v : Object.values(v.edits || {});
     const add = Array.isArray(v) ? [] : [...(v.add || [])].sort();
     return JSON.stringify([edits.map(c => [c.row, c.newValue ?? c.value, !!c.repairLights, !!c.resetCondition, !!c.resetNormalized]).sort(), add]);
   };
-  const vehCount = v => Array.isArray(v) ? v.length : Object.keys(v?.edits || {}).length + (v?.add || []).length;
+  const vehCount = v => Array.isArray(v) ? v.length : Object.keys(v?.edits || {}).length + (v?.add || []).length + (v?.replace || []).length;
   const draftList = d => ({money: Object.values(d.money), ammo: Object.values(d.ammo), stats: Object.values(d.stats), world: {...(d.world || {})},
                            raw: Object.values(d.raw || {}), completion: JSON.parse(JSON.stringify(d.completion || {})), guns: JSON.parse(JSON.stringify(d.guns || {})), vehicles: vehPayload(d.vehicles)});
   // the Completion parts the 100% checklist counts, one change each
@@ -2294,89 +2297,20 @@
     S.mainKey = ''; renderMain(); renderPending(); renderCounts();
   }
 
-  function panelGarage(s) {
-    const V = S.veh[s.file], d = draftOf(s.file);
-    const dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
-    const head = `<div class="section-head"><h2>Garage</h2>${riskTag('experimental')}
-        <p>Inspect saved vehicles, change license plates (with CRC32 verification), repair headlights, reset condition or fuel state, and add native stock vehicles to your street vehicle pool (max 40). Adapted from ViceHex and Neon Tide — test on a spare save slot first.</p></div>`;
-    if (V.problem) return head + `<div class="callout">${esc(ERR['save_' + V.problem] || ERR.save_vehicle_layout)}</div>`;
-    const recs = V.records || [];
-    const recRows = !recs.length ? empty('No vehicle records were found in this save.', 'car')
-      : `<div class="fields">${recs.map(r => {
-          const dr = dv.edits[r.row], plate = dr?.newValue ?? (r.plate ?? '');
-          const name = r.label || (r.model ? r.model : `Vehicle #${r.row + 1}`);
-          const meta = [r.class, r.layout ? `${r.layout} record` : null, r.crcValid ? 'CRC OK' : 'CRC invalid',
-            r.lightCandidates?.length ? `${r.lightCandidates.length} broken light${r.lightCandidates.length === 1 ? '' : 's'}` : null,
-            r.normalizedState != null ? `fuel/state ${nf2.format(r.normalizedState)}` : null].filter(Boolean).join(' · ');
-          const plateCtl = r.editable
-            ? `<div class="cell narrow ${dr && plate !== r.plate ? 'changed' : ''}"><label for="vp-${r.row}">License plate</label>
-                <span class="with-unit"><input id="vp-${r.row}" class="plate-input" type="text" maxlength="8" autocomplete="off" value="${esc(plate)}" data-veh-plate="${r.row}" data-orig="${esc(r.plate || '')}"></span>
-                <span class="was">${dr && plate !== r.plate ? 'was ' + esc(r.plate) : ''}</span></div>`
-            : (r.plate ? `<span class="note">Plate: <strong data-no-i18n>${esc(r.plate)}</strong> (read-only)</span>` : '');
-          const actMode = dr?.repairLights ? 'repairLights' : dr?.resetCondition ? 'resetCondition' : dr?.resetNormalized ? 'resetNormalized' : '';
-          const acts = [
-            r.repairable ? `<button class="btn small${actMode === 'repairLights' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="repairLights">${actMode === 'repairLights' ? 'Will repair lights' : 'Repair lights'}</button>` : '',
-            r.conditionResettable ? `<button class="btn small${actMode === 'resetCondition' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="resetCondition">${actMode === 'resetCondition' ? 'Will reset condition' : 'Reset condition'}</button>` : '',
-            r.normalizedResettable ? `<button class="btn small${actMode === 'resetNormalized' ? ' pick on' : ''}" data-act="veh-action" data-row="${r.row}" data-mode="resetNormalized">${actMode === 'resetNormalized' ? 'Will refuel / reset' : 'Refuel / reset block 5'}</button>` : '',
-            dr ? `<button class="btn small quiet" data-act="veh-action" data-row="${r.row}" data-mode="undo">Undo</button>` : ''
-          ].filter(Boolean).join('');
-          return `<div class="field"><div class="name"><span data-no-i18n>${esc(name)}</span><span class="veh-meta">${esc(meta || r.id || '')}</span></div>
-            <div class="inputs">${plateCtl}<div class="veh-acts">${acts || (!r.editable ? '<span class="note">No editable fields detected.</span>' : '')}</div></div></div>`;
-        }).join('')}</div>`;
-    let addBox = '';
-    if (V.catalog?.length) {
-      const picked = new Set(dv.add || []);
-      const pool = V.pool || {count: 0, limit: 40, free: 0};
-      addBox = `<div class="group"><div class="section-head"><h3>Add stock vehicles</h3>${riskTag('experimental')}
-          <p>Street vehicle pool: ${nf.format(pool.count)} of ${nf.format(pool.limit)} used (${nf.format(Math.max(0, pool.free - picked.size))} slots left after your ${picked.size} pick${picked.size === 1 ? '' : 's'}). ${V.canAdd ? 'Adds native stock vehicle builds directly into the vehicle pool.' : 'This save’s street vehicle pool is full or unavailable.'}</p></div>
-        ${V.canAdd ? `<div class="finder"><span class="search">${ic('search')}<input id="veh-find" type="search" placeholder="Filter vehicles by name or class (e.g. Sports, Super, Bike)" value="${esc(S.vehFind || '')}" data-veh-find="1" aria-label="Filter stock vehicles"></span></div>
-          <div id="veh-catalog">${vehCatalogHtml(V, dv)}</div>` : ''}</div>`;
-    }
-    return head + `<div class="group"><div class="section-head"><h3>Saved vehicles (${nf.format(recs.length)})</h3></div>${recRows}</div>` + addBox;
-  }
-
-  function vehCatalogHtml(V, dv) {
-    const picked = new Set(dv.add || []), pool = V.pool || {count: 0, limit: 40, free: 0};
-    const q = (S.vehFind || '').trim().toLowerCase();
-    const shown = (V.catalog || []).filter(v => !v.owned && (!q || v.label.toLowerCase().includes(q) || v.class.toLowerCase().includes(q) || v.id.toLowerCase().includes(q)));
-    const pic = v => { const a = ART.vehicles[v.id]; return a ? `<img src="art/vehicles/${esc(a[1])}" width="${a[2]}" height="${a[3]}" alt="" loading="lazy" decoding="async">` : ic('car'); };
-    if (!shown.length) return '<div class="empty">No matching stock vehicles.</div>';
-    return `<ul class="weapons guns">${shown.slice(0, 80).map(v => `<li class="${picked.has(v.id) ? 'on' : ''}"><label><input type="checkbox" data-veh-add="${esc(v.id)}" ${picked.has(v.id) ? 'checked' : ''} ${!picked.has(v.id) && picked.size >= pool.free ? 'disabled' : ''}>
-      <span class="pic">${pic(v)}</span><span class="nm" data-no-i18n>${esc(v.label)}</span><span class="kind">${esc(v.class)}</span></label></li>`).join('')}</ul>
-      ${shown.length > 80 ? `<p class="note">Showing first 80 of ${nf.format(shown.length)} matches. Filter above to narrow down.</p>` : ''}`;
-  }
-
-  function onVehPlate(el) {
-    const s = slotOf(S.slot), V = s && S.veh[s.file];
-    if (!s || !V) return;
-    const row = Number(el.dataset.vehPlate), rec = (V.records || []).find(r => r.row === row);
-    if (!rec) return;
-    const val = el.value.toUpperCase();
-    if (el.value !== val) el.value = val;
-    const trimmed = val.replace(/ +$/, '');
-    const ok = /^[A-Z0-9 ]{1,8}$/.test(trimmed) && /[A-Z]/.test(trimmed);
-    el.setAttribute('aria-invalid', ok ? 'false' : 'true');
-    const d = draftOf(s.file), dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
-    const cur = dv.edits[row] ? {...dv.edits[row]} : {row: rec.row, id: rec.id, crc: rec.crc, value: rec.plate, newValue: rec.plate, label: `License plate (${rec.label || rec.id})`};
-    if (ok) cur.newValue = trimmed; else cur.newValue = rec.plate;
-    const hasReset = !!(cur.repairLights || cur.resetCondition || cur.resetNormalized);
-    if (cur.newValue === rec.plate && !hasReset) delete dv.edits[row]; else dv.edits[row] = cur;
-    mark(el.closest('.cell'), ok && trimmed !== rec.plate, el);
-    renderPending(); renderCounts();
-  }
-
-  function onVehAdd(el) {
-    const s = slotOf(S.slot), V = s && S.veh[s.file];
-    if (!s || !V) return;
-    const id = el.dataset.vehAdd, d = draftOf(s.file), dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
-    const cur = new Set(dv.add || []);
-    if (el.checked) {
-      if (cur.size >= (V.pool?.free ?? 0)) { el.checked = false; toast(ERR.save_vehicle_limit); return; }
-      cur.add(id);
-    } else cur.delete(id);
-    dv.add = [...cur];
-    el.closest('li')?.classList.toggle('on', el.checked);
-    S.mainKey = ''; renderMain(); renderPending(); renderCounts();
+  function panelGarage(slot) {
+    const report = S.veh[slot.file];
+    const selected = draftOf(slot.file).vehicles?.replace || [];
+    const title = '<div class="section-head"><h2>Garage</h2></div>';
+    if (report.problem) return title + failed('save_vehicle_layout');
+    if (!report.garageSlots?.length) return title + '<p>No parked vehicle slots found.</p>';
+    return title + '<p>Choose a parked slot and its replacement. Recognized fuel tanks will be refilled.</p>' +
+      report.garageSlots.map(s => {
+        const current = selected.find(c => c.key === s.key)?.model || '';
+        const options = report.catalog.filter(v => !v.owned && !selected.some(c => c.key !== s.key && c.model === v.id))
+          .map(v => `<option value="${esc(v.id)}" ${v.id === current ? 'selected' : ''}>${esc(v.class)} · ${esc(v.label)}</option>`).join('');
+        return `<label class="cell"><strong>${esc(T('Garage'))} #${s.row + 1} · ${esc(s.label)}</strong><select data-garage-slot="${esc(s.key)}">
+          <option value="">${esc(T('Keep current vehicle'))}</option>${options}</select></label>`;
+      }).join('');
   }
 
   function panelTrophies(s) {
@@ -3003,6 +2937,8 @@
     const gunList = Object.entries(d.guns || {}).filter(([, v]) => (v || []).length)
       .map(([k, v]) => ({label: `Guns added (${k === 'lucia' ? 'Lucia' : 'Jason'})`, value: '', newValue: v.length}));
     const vehList = [
+      ...(d.vehicles?.replace || []).map(c => ({label: T('Garage'), value: S.veh[s.file]?.garageSlots?.find(x => x.key === c.key)?.label || c.key,
+        newValue: S.veh[s.file]?.catalog?.find(x => x.id === c.model)?.label || c.model})),
       ...Object.values(d.vehicles?.edits || {}).map(c => ({
         label: c.label || `Vehicle #${c.row + 1}`,
         value: c.newValue !== c.value ? (c.value ?? '') : '',
@@ -3372,23 +3308,6 @@
       S.mainKey = ''; renderMain(); renderPending(); renderCounts();
       return;
     }
-    if (a === 'veh-action') {
-      const s = slotOf(S.slot), V = S.veh[s.file], d = draftOf(s.file);
-      const dv = d.vehicles || (d.vehicles = {edits: {}, add: []});
-      const row = Number(b.dataset.row), mode = b.dataset.mode, rec = (V?.records || []).find(r => r.row === row);
-      if (!rec) return;
-      if (mode === 'undo') {
-        delete dv.edits[row];
-      } else {
-        const cur = dv.edits[row] ? {...dv.edits[row]} : {row: rec.row, id: rec.id, crc: rec.crc, value: rec.plate, newValue: rec.plate, label: `Vehicle (${rec.label || rec.id})`};
-        const wasOn = !!cur[mode];
-        delete cur.repairLights; delete cur.resetCondition; delete cur.resetNormalized;
-        if (!wasOn) cur[mode] = true;
-        const hasReset = !!(cur.repairLights || cur.resetCondition || cur.resetNormalized);
-        if (cur.newValue === rec.plate && !hasReset) delete dv.edits[row]; else dv.edits[row] = cur;
-      }
-      S.mainKey = ''; renderMain(); renderPending(); renderCounts(); return;
-    }
     if (a === 'line-pick') {
       const file = S.slot, key = b.dataset.line, on = !linePicked(file, key);
       if (LINE_PICK[key]?.[0] === 'stunts') { setStunts(file, on ? openStunts(file) : []); return; }
@@ -3676,12 +3595,6 @@
     }
     if (el.dataset.world) onWorld(el);
     if (el.dataset.raw && el.type !== 'checkbox') onRaw(el);
-    if (el.dataset.vehPlate !== undefined) onVehPlate(el);
-    if (el.dataset.vehFind) {
-      S.vehFind = el.value;
-      const box = $('#veh-catalog'), s = slotOf(S.slot), V = s && S.veh[s.file];
-      if (box && V) box.innerHTML = vehCatalogHtml(V, draftOf(s.file).vehicles || {edits: {}, add: []});
-    }
     if (el.dataset.find === 'q') {
       S.find.q = el.value; S.find.limit = 150;
       clearTimeout(S.findT);
@@ -3729,7 +3642,15 @@
       return;
     }
     if (el.hasAttribute('data-map-reference')) { importMapReference(S.slot, el.files[0]); el.value = ''; return; }
-    if (el.dataset.vehAdd && el.type === 'checkbox') onVehAdd(el);
+    if (el.dataset.garageSlot) {
+      const slot = S.veh[S.slot]?.garageSlots.find(s => s.key === el.dataset.garageSlot);
+      if (!slot) return;
+      const d = draftOf(S.slot);
+      const choices = (d.vehicles?.replace || []).filter(c => c.key !== slot.key);
+      if (el.value) choices.push({key: slot.key, guid: slot.guid, crc: slot.crc, model: el.value});
+      d.vehicles = {replace: choices, edits: {}, add: []};
+      S.mainKey = ''; renderMain(); renderPending(); renderCounts();
+    }
     if (el.dataset.gun && el.type === 'checkbox') onGun(el);
     if (el.id === 'cheat-flag') onCheatFlag(el);
     if (el.dataset.stacks && el.type === 'checkbox') onStacks(el);

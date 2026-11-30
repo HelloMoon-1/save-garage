@@ -1,4 +1,7 @@
 {
+"Keep current vehicle": "保留原载具",
+"No parked vehicle slots found.": "该存档没有可替换的已停放载具槽位。",
+"Choose a parked slot and its replacement. Recognized fuel tanks will be refilled.": "选择已停放的载具槽位，再选择替换车型。保存时会加满可识别的油箱。",
 "Garage": "车库",
 "Repair lights": "修复车灯",
 "Reset condition": "重置车况",
