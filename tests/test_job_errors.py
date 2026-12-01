@@ -61,13 +61,19 @@ class Answers:
 
     def __call__(self, args, **kw):
         self.asked += 1
-        status, body = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if answer is SILENT:                # curl got no answer: on a result download, after writing part of the file
+            if '-o' in args:
+                Path(args[args.index('-o') + 1]).write_bytes(b'PK\x03\x04 part')
+            raise garlic.NetworkError('network: curl: (28) Operation timed out after 50000 milliseconds with 0 bytes received')
+        status, body = answer
         if '-o' in args:                    # a result download: the body goes to the file
             Path(args[args.index('-o') + 1]).write_bytes(body)
         return status, {'content-type': 'text/html' if body[:1] == b'<' else 'application/json'}, body
 
 
 DOWN = (503, b'<html>Service Unavailable</html>')
+SILENT = object()                       # no answer at all: curl fails (issue: a status check timed out mid-download)
 
 
 class Outage(unittest.TestCase):
@@ -113,6 +119,46 @@ class Outage(unittest.TestCase):
             self.assertRaises(garlic.Unavailable, self.g._result, 'j1', str(out))
             self.assertFalse(out.exists())
 
+    def test_a_status_check_without_an_answer_is_asked_again_and_then_given_up(self):
+        notes = []
+        self.answers(*[SILENT] * (garlic.DOWN_TRIES - 1) + [(200, b'{"status": "done"}')])
+        self.assertEqual(self.g._wait('j1', on_status=notes.append)['status'], 'done')
+        self.assertEqual(notes, ['no answer from GarlicSaves, asking again'] * (garlic.DOWN_TRIES - 1) + ['done'])
+        self.answers(SILENT, DOWN, SILENT, (200, b'{"status": "done"}'))    # a 5xx and no answer count together
+        self.assertEqual(self.g._wait('j1')['status'], 'done')
+        curl = self.answers(SILENT)
+        with self.assertRaises(garlic.NetworkError) as e:
+            self.g._wait('j1')
+        self.assertEqual(curl.asked, garlic.DOWN_TRIES)
+        self.assertTrue(str(e.exception).startswith('network: curl: (28)'))
+        self.assertIsInstance(e.exception, garlic.GarlicError)              # what callers that catch GarlicError expect
+
+    def test_a_result_download_is_tried_again_and_leaves_no_part(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'result.zip'
+            curl = self.answers(SILENT, DOWN, (200, b'PK whole result'))
+            self.g._result('j1', str(out))
+            self.assertEqual((out.read_bytes(), curl.asked), (b'PK whole result', 3))
+            out.unlink()
+            curl = self.answers(SILENT)
+            self.assertRaises(garlic.NetworkError, self.g._result, 'j1', str(out))
+            self.assertEqual(curl.asked, garlic.DOWN_TRIES)
+            self.assertFalse(out.exists())
+            curl = self.answers((404, b'{"error": "no such job"}'))           # not a 5xx: no second try
+            self.assertRaises(garlic.GarlicError, self.g._result, 'j1', str(out))
+            self.assertEqual(curl.asked, 1)
+            self.assertFalse(out.exists())
+
+    def test_the_job_ends_with_garlic_unreachable(self):
+        def decrypt():
+            raise garlic.NetworkError('network: curl: (28) Operation timed out after 50000 milliseconds with 0 bytes received')
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'):
+            job = run_job(decrypt, 'download')
+            self.assertEqual((job['status'], job['error']['code']), ('error', 'garlic_unreachable'))
+            self.assertTrue(job['error']['detail'].startswith('network: curl: (28)'))
+            self.assertNotIn('Traceback', ''.join(x['m'] for x in job['log']))
+
     def test_the_job_ends_with_garlic_unavailable(self):
         def decrypt():
             raise garlic.Unavailable(502)
@@ -121,6 +167,84 @@ class Outage(unittest.TestCase):
             self.assertEqual((job['status'], job['error']), ('error', {'code': 'garlic_unavailable',
                                                                         'detail': 'GarlicSaves is unavailable (HTTP 502)'}))
             self.assertNotIn('Traceback', ''.join(x['m'] for x in job['log']))
+
+
+
+class KeyBusy(unittest.TestCase):
+    """A transfer key that came too late or not at all during a send-back marks the job for the Send back step's note
+    (issue #48: the PS5 gives up after about 30 s and can show NW-102254-4); a key in time, or another job, doesn't."""
+
+    def test_a_late_or_missing_key_marks_a_send_back(self):
+        with patch.dict(app.JOB, {'kind': 'upload', 'status': 'running', 'keyBusy': False, 'log': []}):
+            app.key_line('Key service: answered in 1.8 s (1 request)')
+            self.assertFalse(app.JOB['keyBusy'])
+            for line in ('Key service: answered too late, after 30.0 s (3 requests)',
+                         'Key service: no worker free after 42 s (3 requests queued)',
+                         'Key service: could not reach GarlicSaves (no keys after 42 s, 3 requests)'):
+                app.JOB['keyBusy'] = False
+                app.key_line(line)
+                self.assertTrue(app.JOB['keyBusy'], line)
+                self.assertEqual(app.JOB['log'][-1]['m'], line)
+
+    def test_other_jobs_and_other_lines_are_not_marked(self):
+        with patch.dict(app.JOB, {'kind': 'download', 'status': 'running', 'keyBusy': False, 'log': []}):
+            app.key_line('Key service: worker took too long (running after 42 s, 3 requests)')
+            self.assertFalse(app.JOB['keyBusy'])
+        with patch.dict(app.JOB, {'kind': 'upload', 'status': 'running', 'keyBusy': False, 'log': []}):
+            app.key_line('key relay: ConnectionResetError')
+            self.assertFalse(app.JOB['keyBusy'])
+
+    def test_a_new_job_starts_unmarked(self):
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'):
+            app.JOB['keyBusy'] = True
+            job = run_job(lambda: None, 'upload')
+            self.assertFalse(job['keyBusy'])
+
+
+
+class LongRateLimit(unittest.TestCase):
+    """Issue #49: GarlicSaves can ask a sign-in to wait an hour (Retry-After: 3600). While a limit it announced is on,
+    nothing more goes out to it, and the job's error says when the limit ends, so the page can say for about how long."""
+
+    def setUp(self):
+        self.g = garlic.Garlic('https://garlic.invalid', 'k' * 32, '')
+
+    def test_a_429_asking_for_an_hour_starts_the_limit(self):
+        self.g._curl = lambda args, **kw: (429, {'retry-after': '3600', 'content-type': 'application/json'}, b'{}')
+        with self.assertRaises(garlic.RateLimited) as e:
+            self.g._json(['https://garlic.invalid/api/v1/jobs'])
+        self.assertEqual(e.exception.retry_after, 3600)
+        self.assertTrue(self.g.limited())
+        self.assertTrue(3590 <= self.g.limit_left() <= 3600)
+
+    def test_nothing_goes_out_while_limited(self):
+        self.g.limited_until = time.monotonic() + 3600
+        curl = Answers((200, b'{"job_id": "j1"}'))
+        self.g._curl = curl
+        seen = []
+        with self.assertRaises(garlic.RateLimited) as e:
+            self.g.derive('00' * 16, '11' * 16, on_status=lambda n, s, r: seen.append((n, s, r)))
+        self.assertTrue(3590 <= e.exception.retry_after <= 3600)
+        self.assertEqual(seen[0][:2], (0, 'rate_limited'))
+        self.assertRaises(garlic.RateLimited, self.g._submit, {'operation': 'decrypt'}, __file__, 'f')
+        self.assertEqual(curl.asked, 0)
+
+    def test_the_limit_ends(self):
+        self.g.limited_until = time.monotonic() - 1
+        self.assertFalse(self.g.limited())
+        self.assertEqual(self.g.limit_left(), 0)
+
+    def test_the_error_says_when_the_limit_ends(self):
+        def refused():
+            raise app.Fail('key_rate_limited', 'Key service: rate limited by GarlicSaves (retry after 3600 s)')
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'), \
+                patch.object(app.G, 'limited_until', time.monotonic() + 3600):
+            job = run_job(refused, 'pair')
+            self.assertEqual(job['error']['code'], 'key_rate_limited')
+            self.assertTrue(time.time() + 3580 <= job['error']['until'] <= time.time() + 3601)
+        with patch.dict(app.JOB), patch.object(app, 'kill_proc'), patch.object(app.G, 'limited_until', 0.0):
+            job = run_job(refused, 'pair')
+            self.assertNotIn('until', job['error'])
 
 
 if __name__ == '__main__':

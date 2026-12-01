@@ -28,6 +28,8 @@ The whole app state, polled about once a second by the UI.
 {
   "console": {"host": "192.168.1.20", "name": "PS5", "hostId": "AABBCCDDEEFF", "firmware": "14230000", "sameSubnet": true} | null,
   "paired": true,
+  "pairingStatus": "paired",                          // "paired", "previous" (saved for an older firmware), or "unpaired"
+  "rememberPairing": true,                            // false keeps pairings in a temp folder until exit (config.json)
   "network": {"ok": true, "proxy": false} | null,     // set after POST /api/network
   "reuseSummary": {"localGroup": true, "sourceDate": "20261128-120000", "decrypted": 1, "total": 2} | null,   // see Download reuse
   "hasSession": true,                                 // a save has been downloaded
@@ -47,6 +49,7 @@ The whole app state, polled about once a second by the UI.
     "ammo": [{"inv": 0, "idx": 120, "type": "rifle", "label": "Assault rifle ammo", "value": 280, "full": 300, "max": 300}],
     "size": 1303232,                                  // the decrypted save's bytes (memory.dat or SARC000n)
     "sizeLimit": 2080000 | null,                      // the Autosave's limit (null for a manual save): see below
+    "savedAt": "2026-11-27T14:02:34Z" | null,         // when the PS5 last wrote the save, in UTC: see below
     "modified": false,
     "recovered": false,                               // holds a file from this computer (a recovery)
     "changes": [{"kind": "bank", "from": 5000, "to": 85000}],
@@ -54,18 +57,26 @@ The whole app state, polled about once a second by the UI.
   }],
   "job": {"id": 3, "kind": "download", "status": "running", "stage": "need_power", "needPower": true,
           "progress": {"files": 2, "total": 5} | null, "hint": null, "error": null, "wait": null, "log": [], "serviceQueue": []},
-  "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged"}],   // story saves left out: "damaged" or "layout"
+  "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged", "savedAt": "2026-11-23T16:50:01Z" | null}],   // story saves left out: "damaged" or "layout"
   "users": [{"id": "1447854d", "name": "Name"}],   // the users of the PS5 the session came from (its transfer data)
   "fileCount": 11,                                    // saves of the downloaded account, all of which go back to the PS5
-  "version": "1.37.1",
+  "version": "1.38.1",
   "canQuit": false,                                   // true in the desktop builds
   "update": {"auto": true, "mode": "install", "why": null, "flavour": "windows", "status": "ready", "current": "1.30.0",
              "latest": "1.30.1", "error": null, "progress": null, "total": null, "checked": 1795651200, "installed": null,
              "notes": "https://github.com/NotHGM/save-garage/releases/tag/v1.30.1", "canRestart": true, "restarting": false},
   "garlic": {"signedIn": true, "username": "name", "stored": true, "devKey": false, "refused": false,
-             "signin": {"status": "idle", "code": null, "link": null, "expiresIn": null, "error": null, "http": null}}
+             "signin": {"status": "idle", "code": null, "link": null, "expiresIn": null, "error": null, "http": null}},
+  "garlicHealth": {"state": "busy", "kind": "keys", "seconds": 35, "minutes": 2} | {"state": "limited", "minutes": 58} | null
 }
 ```
+
+`garlicHealth` says how GarlicSaves has been answering lately, from Save Garage's own requests only (nothing is sent to
+find out): `state` is `ok`, `slow` (keys took 10 s or more, or a decrypt, encrypt or re-sign job waited a minute or more
+in GarlicSaves' queue) or `busy` (keys came too late or not at all, or a job waited 3 minutes or more, or was given up),
+for the worse of the newest set of keys and the newest job (`kind` `keys` or `job`), `seconds` long, `minutes` ago, within
+the last 15 minutes; `limited` while GarlicSaves is limiting this sign-in's requests, for about `minutes` more. `null` when
+there is nothing to say.
 
 `update` is the updater's state; see [Updates](#updates) below. `garlic` is the GarlicSaves sign-in; see
 [Signing in to GarlicSaves](#signing-in-to-garlicsaves).
@@ -80,12 +91,28 @@ compression (as GarlicSaves has done for some manual saves, about 0.4% over the 
 `/api/patch` refuses any Autosave edit whose result is bigger, with `save_autosave_too_big`. Manual saves have no such
 slot, so `sizeLimit` is `null` for them.
 
+`savedAt` is when the PS5 last wrote the save, the time its own list of saved data shows: ISO 8601 in UTC, to the
+second (the page shows it in the computer's time zone), or `null` when it isn't known (engine/savetimes.py).
+
+- It comes from the save's `param.sfo`: `PARAMS` holds it at 0x68 as a 64-bit Unix time.
+- When that can't be read, it comes from the header the PS5 sent the file with in the download: the file's
+  modification time at 0xD0, kept in the entry's `manifest.json`. Both always agree, so this also gives a time to a
+  save in `skipped`.
+- A save Save Garage edited and sent back keeps its time. The PS5 writes it back with the time in its header, so the
+  time is when the game wrote the save, not when it was edited.
+- A file opened on its own has none (`null`), unless it was opened from a download on this computer.
+
 ## GET /api/slot?file=…
 
 Editor data for one save: featured stats with the exact rows to edit, ammo, consumables and the weapons each character
 carries.
 For the bank, `max` is what the bank's own money boxes hold at this point in the story, which shops spend from; an edit
-goes no higher unless it asks for the extra stacks (`stacks`, under `/api/patch` below). The game adds one own box per
+goes no higher unless it asks for the extra stacks (`stacks`, under `/api/patch` below). When the checking account already
+has one or more of its own boxes but holds $0 (no money rows yet), it is still listed with `value: 0`, `empty: true` and
+`experimental: true` (experimental, not tested on a PS5 yet); editing it adds the needed money rows under its existing own
+boxes. The safehouse bed stash under `property_storage` (ten $20,000 cash boxes in game-written saves, $200,000 max) is
+listed as `kind: "stash"` with `boxes`, `empty` and `experimental: true` (also experimental, not tested on a PS5 yet),
+kept separate from Lucia's wallet `cash`. The game adds one own box per
 BuckMe tier, and `tier` names the highest the save has: `standard` ($15,000), `silver` ($100,000), `gold` ($500,000)
 or `black` ($2,000,000, the tier the game calls Premium and its own top limit: 15,000 + 85,000 + 400,000 + 1,500,000,
 one money row in each box).
@@ -113,8 +140,12 @@ label doesn't say it.
 `guns` lists the guns each character can be given (`null`, with the reason in `errors.guns`, when the save can't show
 them): `characters`, one per character (`key` `lucia` or `jason`, `name`), with `problem` (a refusal code, below, while
 no gun can be added), `items` (the inventory's Items entries) and `itemsFree` (entries left above the 300 kept free),
-and three lists of guns: `offered` (can be added), `owned` (already there) and `left` (a grenade or sticky bomb whose
-ammo the character has without the weapon, a state no save has shown, so it is left alone). Each gun is
+and three lists of verified guns: `offered` (can be added), `owned` (already there) and `left` (a grenade or sticky bomb whose
+ammo the character has without the weapon, a state no save has shown, so it is left alone), plus three experimental
+lists: `experimental` (additional guns from game-written default recipes, or verified recipes evidenced only for the
+other character, that the character doesn't carry yet), `experimentalOwned` / `experimentalLeft`, and `copyable` (guns
+the other character carries under its weapon container that this character doesn't own yet, ready to copy with their
+kits and parts; each entry adds `parts`, `from`, `fromName` and `experimental: true`). Each gun is
 `{"id": "5ea6e528", "name": "weaponspec_smg_heavy_default", "label": "BZI Vatra", "kind": "Heavy SMG", "rows": 11,
 "thrown": false, "ammo": null, "discovered": true}`: `rows` is the inventory entries it takes, `ammo` the grenades or
 sticky bombs that come with a thrown weapon, `discovered` whether the compendium lists it already. `notOffered` names,
@@ -132,6 +163,14 @@ always the same four in the same order:
 "max": 3, "state": "raise"}`. `value` is how many the character carries (0 without one), `max` the most a character
 carries, and `state` what Max does: `add` (it has none: a row is added), `raise` (fewer than `max`), `full` (at `max`)
 or `over` (above it, which no game-written save holds: left as it is).
+
+`missingAmmo` lists the ordinary ammo types each character doesn't carry yet (`null`, with the reason in
+`errors.missingAmmo`, when the save can't show them): `characters`, one per character (`key`, `name`), with `problem`
+(a refusal code, below, while nothing can be added), `items` and `itemsFree` (the inventory's Items entries, and those
+left under 4,422), and `missing`, each entry
+`{"id": "0fbfda6f", "type": "sporting", "name": "ammo_sporting", "label": "Small game rifle ammo", "full": 200}`.
+Only the ten ordinary ammo types with known full loads are offered (`pistol`, `revolver`, `smg`, `rifle`, `shotgun`,
+`sniper`, `marksman`, `mg`, `minigun`, `sporting`). Experimental, not tested on a PS5 yet.
 
 ## GET /api/items/catalog
 
@@ -361,14 +400,17 @@ World tab sets the levels in it).
 | `/api/network` | none | Checks that GarlicSaves is reachable |
 | `/api/discover` | none | Searches the network for PS5 consoles |
 | `/api/console` | `{"host": "192.168.1.20"}` | Selects a console |
-| `/api/pair` | none | Starts pairing (once per console) |
+| `/api/pair` | none | Starts pairing (once per console and firmware) |
+| `/api/pair/settings` | `{"remember": true \| false}` | Saves `rememberPairing` in `config.json` (default `true`; `false` stores pairings in a private temp folder deleted on exit) and returns the updated state |
+| `/api/pair/forget` | none | Removes the saved pairing for the selected console and firmware and returns the updated state |
 | `/api/download` | optional `{"reuse": true}` | Downloads, backs up and decrypts the GTA VI saves (`reuse`: see [Download reuse](#download-reuse)) |
+| `/api/retry-decrypt` | none | Retries GarlicSaves decryption on the latest restorable download for the selected PS5 that still has undecrypted story saves (matching the account recorded in `download-entry.txt`), without reconnecting to the PS5. Refused with `no_pending_download` when none is waiting |
 | `/api/choose-account` | `{"owner": "<account id>"}` | Answers the download's question when several PS5 accounts have a GTA VI save: while the job's stage is `choose_account`, `job.accounts` lists `{id, name, saves}` and only those ids are accepted |
 | `/api/stunt-edits` | `{"file": "…", "groups": ["jumps", "base", "bridges"]}` | The stat edits that mark those stunt types found and completed, for the page to add to `stats` |
 | `/api/preview` | `{"file": "…", "stats": [...], "completion": {...}, "guns": {...}, "items": {...}, "garage": {...}}` | Works out the 100% checklist as it would be after these edits, without writing anything: `{"ok": true, "overall": {...}, "lines": [{key, value, of, percent, done}]}`, or `{"ok": false, "failed": [part names]}` naming the parts that fail on this save (`guns`, `items` and `garage` among them). Garage cars a compendium doesn't list yet are added to it, which can move the figure |
-| `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "items": {...}, "consumables": {...}, "outfits": {...}, "garage": {...}, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `items` the Wardrobe and gear section's items (below), `consumables` the Ammo tab's consumables to fill (below), `outfits` the Wardrobe and gear section's saved outfits (below), `garage` the Garage section's cars and properties (below), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values. An Autosave edit that would make the save bigger than its `sizeLimit` is refused with `save_autosave_too_big`, whatever it changes |
+| `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "items": {...}, "consumables": {...}, "missingAmmo": {...}, "outfits": {...}, "garage": {...}, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `items` the Wardrobe and gear section's items (below), `consumables` the Ammo tab's consumables to fill (below), `missingAmmo` ordinary ammo types to add at a full load (below), `outfits` the Wardrobe and gear section's saved outfits (below), `garage` the Garage section's cars and properties (below), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values. An Autosave edit that would make the save bigger than its `sizeLimit` is refused with `save_autosave_too_big`, whatever it changes |
 | `/api/patch-many` | `{"items": [{"slot": "…", "money": [...], …}, …]}` | Saves several saves' edits in one job, one save after the other (at most 32, each save once). Each item is what `/api/patch` takes. While it runs, `job.slotFile`, `job.slotIndex` and `job.slotCount` say which save it is on. A save whose edits change nothing is passed over; any other refusal stops the job there (its `detail` ends with `(save n of N: file)`), and the saves before it stay saved |
-| `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet, at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, guns only the ones that save offers, and items only the entries that save can still take (one it refuses is named in `skipped` with its code and a `count`). A `consumables` edit keeps, per character, the consumables that save's character has fewer of than the most (`"all"` becomes those ids); a character whose inventory that save can't change is named in `skipped` with the reason. An `outfits` edit keeps, per character, the outfits whose slot is empty in that save (`"all"` becomes those ids); one it has already is dropped, one whose slot holds another outfit there is named in `skipped` (`slot_in_use`, with a `count`), and a save whose saved outfits are laid out otherwise is named with `outfits_layout`. A `garage` edit is copied without any `spot`, since a spot belongs to one save's garages: each car goes to the first free spot of that save's garages, and the properties, edition cars and models that save has already are left out (garage.py would skip them); `experimental` goes along only when a property needs it. Its `plates` aren't copied (they name one save's own cars); a car added with a `plate` keeps it. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, the Autosave's within its `sizeLimit` (`autosave_too_big` otherwise), and a part it refuses is left out, named in `skipped` with the reason |
+| `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet (bank, Family Savings, bed stash or a character's cash), at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, guns only the ones that save offers, and items only the entries that save can still take (one it refuses is named in `skipped` with its code and a `count`). A `consumables` edit keeps, per character, the consumables that save's character has fewer of than the most (`"all"` becomes those ids); a character whose inventory that save can't change is named in `skipped` with the reason. A `missingAmmo` edit keeps, per character, the ordinary ammo types that save's character doesn't carry yet (`"all"` becomes those ids). An `outfits` edit keeps, per character, the outfits whose slot is empty in that save (`"all"` becomes those ids); one it has already is dropped, one whose slot holds another outfit there is named in `skipped` (`slot_in_use`, with a `count`), and a save whose saved outfits are laid out otherwise is named with `outfits_layout`. A `garage` edit is copied without any `spot`, since a spot belongs to one save's garages: each car goes to the first free spot of that save's garages, and the properties, edition cars and models that save has already are left out (garage.py would skip them); `experimental` goes along only when a property needs it. Its `plates` aren't copied (they name one save's own cars); a car added with a `plate` keeps it. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, the Autosave's within its `sizeLimit` (`autosave_too_big` otherwise), and a part it refuses is left out, named in `skipped` with the reason |
 | `/api/restore` | none, or `{"slot": "…", "selectionId": "…"}` | Puts the original saves back, ready to send. With `slot`, only that save's original goes back and only its edits are forgotten (its `applied` and `changes`); the other saves keep theirs, and `job.slotFile` names it. A `slot` that isn't in the open download is refused with `bad_slot`, and a `selectionId` that isn't the open one's with `selection_changed` |
 | `/api/local-open?name=…` | The decrypted file (`application/octet-stream`, up to 32 MiB) | Opens a decrypted save file (`SARC0001`, `memory.dat`) on its own; see [Saves on this computer](#saves-on-this-computer) |
 | `/api/local-reopen` | `{"id": "…"}` | Opens a file saved on its own again |
@@ -396,14 +438,22 @@ edit without `stacks` brings a bank that is in stacks back within its own boxes.
 or `false`, bank only) also takes those Family Savings boxes and their money rows out of the bank once they are empty,
 so BuckMe's limit is the game's own again; with the same amount it changes nothing else. A money edit keeps the
 save's money stats in step: a bank edit the character's `moneyownednowbank` (checking) and `moneyownednow` (cash plus
-checking), a Family Savings edit `moneyownednowsavings`, and a cash edit the character's own `moneyownednowpocket`
-(never the other character's, even when both hold the same amount), moving their `moneyownednow` by as much. The stats
-are found by these names in the save's stats; a save that doesn't name them has them at 262, 274, 275 and 265. An
+checking), a Family Savings edit `moneyownednowsavings`, a bed stash edit any protagonist's `moneyownednowstash` that
+matches the old stash balance (moving their `moneyownednow` by as much), and a cash edit the character's own
+`moneyownednowpocket` (never the other character's, even when both hold the same amount), moving their `moneyownednow`
+by as much. The stats are found by these names in the save's stats; a save that doesn't name them has them at 262, 274,
+275, 266 and 265. An
 `idx` is always the row as the save was downloaded: the ammo edits and the cash edits go in before the bank and Family
 Savings edits, since the BuckMe limit fix takes rows out of the inventory and the rows after them move. Errors
-come back as HTTP 409 `{"error": "<code>", "detail": "…"}`. `/api/pair`, `/api/download`, `/api/patch`,
+come back as HTTP 409 `{"error": "<code>", "detail": "…"}`. `/api/pair`, `/api/download`, `/api/retry-decrypt`, `/api/patch`,
 `/api/patch-many` and `/api/upload` go through GarlicSaves and are refused with `not_signed_in` until Save Garage is
 signed in.
+
+### GET /api/pending-decrypt
+
+Asked for by the Download page (not polled in `/api/state`): checks whether the latest restorable download for the
+selected PS5 still has undecrypted story saves for the account that download was made for. Answers
+`{"pending": {"date": "20261129-170408", "user": "Name", "slotCount": 2, "decryptedCount": 0}}` or `{"pending": null}`.
 
 ### Download reuse
 
@@ -445,7 +495,14 @@ it answered 429 (rate limited) and `key_disabled` when it answered 401, or 403 f
 doesn't count): the sign-in was turned off or has expired, or key requests are turned off for its key. Their `detail` is
 the derivation's line below rather than the closed connection the transfer code saw. Pairing and sending back end the
 same way when one of their key requests is turned down. Once a request is refused no more go out for that derivation,
-and while a rate limit is known (its Retry-After, else 60 s) no hedged request does.
+and while a rate limit is known (its Retry-After, else 60 s) none does.
+
+A set of transfer keys is one `ppr_derive` job, and at most one more: GarlicSaves gives queued jobs to its workers oldest
+first and can't call one off, so a second request goes out only when the first has been on a worker for 7 s or ended
+without keys (3 s later), never after 20 s, and never while the first is still queued. Its status is checked once a second,
+and asking stops when the transfer code stops waiting (after 30 s), at most 42 s on. When two derivations in a row gave no
+keys in time, the relay asks GarlicSaves nothing for 120 s and holds the PS5's next tries unsent. A decrypt, encrypt or
+re-sign job's status is checked every 1.5 s for its first 30 s, every 3 s until 2 minutes, then every 5 s.
 
 Otherwise a timeout gets its code from when it came and from what GarlicSaves' key service did: `power_timeout` while
 the power prompt was up (stage `need_power`), `key_timeout` when a transfer-key derivation didn't give the transfer code
@@ -573,8 +630,10 @@ same edits again changes nothing.
 
 ```jsonc
 "guns": {
-  "lucia": ["5ea6e528", "c24e18bf"],        // weapon ids from guns.characters[].offered, or "all"
-  "jason": "all"
+  "lucia": ["5ea6e528", "c24e18bf"],              // verified weapon ids from guns.characters[].offered, or "all"
+  "jason": "all",
+  "experimental": {"lucia": ["5dd5e66d"]},        // experimental recipes from guns.characters[].experimental, or "all"
+  "copy": {"jason": ["a4c51aae"]}                 // guns to copy from the other character (guns.characters[].copyable), or "all"
 }
 ```
 
@@ -582,9 +641,14 @@ Each gun a character doesn't have (no row of that weapon in its weapons list) is
 you buy, row for row as the game itself wrote bought guns in a save: the weapon row under the character's weapon
 container, its `_001` kit and default `regular_01` parts under it, their ParentGuids and Items entries, and the weapon in
 OwnedWeaponsHistory (not for the grenade and sticky bomb, which the game leaves out). The grenade and sticky bomb come
-with the ammo row the game added with them (5 and 4). A weapon the compendium doesn't list yet is added to it, with its
-counters, and the 100% figure is worked out again. Nothing a character has is changed: guns it has are skipped, so the
-same edit applied again changes nothing. No money is spent, and the purchase counters stay as they are.
+with the ammo row the game added with them (5 and 4). `experimental` adds additional weapons whose default kit and parts
+come from game-written saves (or verified recipes evidenced only for the other character); `copy` copies a weapon from
+the other character's weapon container together with its kit(s) and main-list parts/attachments (preserving quantities
+and equipped flags) into the target character's weapon container, without removing it from the first character. Both
+`experimental` and `copy` are experimental and not tested on a PS5 yet. A weapon the compendium knows and doesn't list
+yet is added to it, with its counters, and the 100% figure is worked out again. Nothing a character has is changed: guns
+it has are skipped, so the same edit applied again changes nothing. No money is spent, and the purchase counters stay as
+they are.
 
 Refused, with nothing written: `guns_layout` (the inventory isn't shaped as the game writes it: InventoryId, list
 columns, one character root with one weapon container, a sorted OwnedWeaponsHistory), `inventory_damaged` (a Guid used
@@ -673,6 +737,31 @@ Adrenaline and Zombix; Jason's consumables, and Lucia's Cigarettes and Macizo Ci
 Refused, with nothing written: `inventory_damaged` (as for the guns), `consumables_layout` (the inventory isn't shaped
 as the guns need it, or a consumable's pocket row isn't one main-list row under the character's row holding at least
 1), `item_limit` (an inventory would pass 4,422 Items entries), `not_offered` (not one of the four), `guid_overflow`,
+`bad_request`, `verify_failed`. In the job's error they carry the `save_` prefix.
+
+### Missing ordinary ammo to add (Ammo tab, experimental)
+
+```jsonc
+"missingAmmo": {
+  "lucia": ["0fbfda6f", "64356159"],        // ammo ids from missingAmmo.characters[].missing, or "all"
+  "jason": "all"
+}
+```
+
+Adds ordinary ammo types a character doesn't carry yet (from the ten standard types whose full loads are known: pistol,
+revolver, SMG, assault rifle, shotgun, sniper rifle, tactical rifle, machine gun, minigun and small game rifle). Each
+chosen missing type gets one main-list row under the character's `character` row at `slotid_ammo` holding a full load,
+not equipped, registered in Items as `(row << 4) | 1`, with a GUID of the console's (as for items and consumables).
+Types the character already carries are skipped, so applying the same edit again changes nothing. Nothing else changes:
+no stat, no money and no existing ammo row. Grenades and sticky bombs are left to `guns` (so they aren't added without
+their weapon rows), and RPG / speargun ammo aren't offered because their full loads aren't known yet. The log has one
+line per added ammo type: `{"what": "missing_ammo", "label": "Small game rifle ammo (Lucia)", "from": 0, "to": 200,
+"character": "lucia", "type": "sporting", "item": "0fbfda6f", "items": [281, 282]}`. Experimental, not tested on a PS5
+yet.
+
+Refused, with nothing written: `inventory_damaged` (as for the guns), `ammo_layout` (the inventory isn't shaped as the
+guns need it, or a standard ammo row isn't one main-list row under the character's row holding at least 1), `item_limit`
+(an inventory would pass 4,422 Items entries), `not_offered` (not one of the ten standard types), `guid_overflow`,
 `bad_request`, `verify_failed`. In the job's error they carry the `save_` prefix.
 
 ### Saved outfits (Wardrobe and gear, experimental)
@@ -813,6 +902,7 @@ game delivered when asked; nothing else here is confirmed on a PS5 yet.
   ],
   "properties": {"give": ["3ce76600", "1d285cdb"], "ledger": true},
   "plates": [{"key": "958e300a", "from": "EN4  76T", "to": "JAS ON2"}],  // a parked car's plate, by its record id: JAS  ON2
+  "upgrades": [{"key": "958e300a", "add": ["turbo", "transmission", "nitrous"]}],  // experimental parked-car upgrades
   "experimental": false,                                // true to give safehouses, impound lots and the like, or park in a safehouse's parking
   "autosave": true                                      // optional: this file is the Autosave, so keep it within the size limit
 }
@@ -888,10 +978,17 @@ the stockyard are the ones the story gives in playthrough A), `edition` 3 (GTA+ 
 `safehouse` 5 (the story safehouses, which the story never lets coexist), `story` 1 (`398a64a7`, no garage), `impound` 11
 (every save has them) and `unavailable` 2 (garages no save shows on sale). Properties the save owns are skipped.
 
-**Not supported yet** (`not_supported_yet`): upgrades (`upgrades`, `engine`, `transmission`, `turbo`, `nitrous`,
-`boost`, `brakes`, `suspension`, `armour`, `stage`, `mods` in an add or at the top) and a `trunk` other than the model's own
-size (`read()` gives `trunk` per model; `null` when no game-written row shows it). Which item is which engine stage is
-not known yet: that needs a PS5 session.
+**Upgrades (experimental, not tested on a PS5 yet).** `upgrades` adds `turbo`, `transmission` and/or `nitrous` to a car
+parked in a garage spot whose record is in the garage form with a valid tag-1 word list, named by its record id (`key`).
+Those three have the same inventory item and record word across every vehicle class in the game-written saves and
+`garagedata.DONORS` (`slotid_vmod_<model>_base_induction` / `_transmission` / `_boost`, plus the matching 32-bit word
+appended to the record's tag-1 word stream with updated length and CRC-32). Upgrades the record already carries are
+skipped; a mod slot that already holds a different item is refused with `slot_in_use`.
+
+**Not supported yet** (`not_supported_yet`): engine stages, brakes, suspension, armour, KERS and other unmapped mods
+(engine hashes differ between car models and bikes, so those still need one-purchase-at-a-time PS5 captures), upgrades
+inside an `add` entry, and a `trunk` other than the model's own size (`read()` gives `trunk` per model; `null` when no
+game-written row shows it).
 
 **Idempotent.** A property the save owns, an edition car it has, a car named without `spot` whose model it has, and a spot
 that holds that model already are skipped, so the same edit applied again changes nothing; the same edit of the same
@@ -906,7 +1003,7 @@ engine checks the same limit itself.
 
 Refused, with nothing written: `bad_request`, `bad_plate`, `plate_too_long`, `plate_characters` (a plate, as above),
 `read_only` (a plate the save doesn't hold as above),
-`stale_item` (a plate edit whose car or old plate isn't in the save), `unknown_model`, `unknown_property`, `experimental_only`,
+`stale_item` (a plate or upgrade edit whose car or old plate isn't in the save), `slot_in_use` (an upgrade slot that already holds another part), `unknown_model`, `unknown_property`, `experimental_only`,
 `not_supported_yet`, `no_edition_car`, `no_donor`, `no_free_spot`, `spot_taken`, `bad_spot`, `not_owned` (a spot of a
 property the save doesn't own or get), `garage_layout` (the inventory isn't shaped as the game writes it, or an owned
 property's rows don't match its layout), `inventory_damaged` (a Guid used twice, Items not listing every row once, a
@@ -915,7 +1012,9 @@ dangling parent index, a ParentGuids entry without a child), `item_limit`, `vehi
 
 `garage.read(b)` (`GET /api/garage`) gives what the Garage section needs: `vehicles` (each with `model`, `label`, `where`:
 `garage`, `exclusive` (an edition car), `impound` (in an impound lot, or marked impounded) or `storage` (a personal
-car outside), `property`, `spot`, `spotId`: the spot it stands in as `spots` names it, or `null`, and `record`), `spots`
+car outside), `property`, `spot`, `spotId`: the spot it stands in as `spots` names it, or `null`, `record`, `key`,
+`plate`, `plateEdit`, `plateWhy`, `upgradeEdit`, `upgradeWhy`, and `upgrades`: `{"installed": [...], "canAdd": [...],
+"blocked": [...]}` when editable), `spots`
 (`id`, `property`, `label`, `garage`, `ambient`, `index`, `free`, `experimental`) and `freeSpots`,
 `properties` (all 39: `id`, `kind`, `label`, `name`, `owned`, `layoutOk`, `experimental`, `layout`, `garages`, `catalog`
 (the unlock state), `counted`, `sold`, `storyGiven`), `catalogue` (all 334: `model`, `name`, `label`, `class`, `tag`,
@@ -1225,12 +1324,14 @@ while a file is open on its own every other client is refused.
   whatever its age (the page warns first about an older one, or one sent back before), after checking its backup
   (`incomplete_backup`).
 - `GET /api/offline-backups`, before a PS5 is chosen: every download on this computer, as `<console>/<date>`; with
-  `?backup=<id>`, its decrypted story saves, `{"slots": {"SARC0001": "<mission title>", "memory.dat": "…"}}`.
-  `POST /api/open-backup-slot` with `{"backup", "name"}` opens one of them on its own.
+  `?backup=<id>`, its decrypted story saves, `{"slots": {"SARC0001": "<mission title>", "memory.dat": "…"}, "savedAt":
+  {"SARC0001": "2026-11-20T16:27:05Z", "memory.dat": null}}` (each save's `savedAt`, see the state's `slots`).
+  `POST /api/open-backup-slot` with `{"backup", "name"}` opens one of them on its own, with its `savedAt`.
 - `POST /api/local-open?name=SARC0001` (or `memory.dat`) with the decrypted file as `application/octet-stream`, up to
   32 MiB, opens a file on its own. `GET /api/local-library` lists the files saved that way
-  (`{"files": [{"id", "name", "modified", "platform"}]}`, `platform` being where a save opened from another platform
-  came from, or null), and `POST /api/local-reopen` with `{"id"}` opens one again, with its platform.
+  (`{"files": [{"id", "name", "modified", "platform", "savedAt"}]}`, `platform` being where a save opened from another
+  platform came from, or null, and `savedAt` when the PS5 wrote the save it was opened from, for one opened from a
+  download on this computer, or null), and `POST /api/local-reopen` with `{"id"}` opens one again, with its platform.
 
 While a file is open on its own, `localEdit` is true and `slots` holds just it. `/api/patch` (with the state's
 `selectionId`) saves the edited file on this computer, without GarlicSaves (stage `local_saved`): it ends where its JSON

@@ -4,10 +4,12 @@
 An edit names a place in its own save: a money row, an ammo row, a stat's row and table indices. The same thing sits
 somewhere else in another save, so each edit is matched by what it is, not where it was:
 
-  * money: the same account or wallet (bank, Family Savings, a character's cash), set to the same amount, at most what
-    that save allows. The bank's extra stacks and the BuckMe limit fix go along only where that save has them.
+  * money: the same account or wallet (bank, Family Savings, bed stash, a character's cash), set to the same amount, at
+    most what that save allows. The bank's extra stacks and the BuckMe limit fix go along only where that save has them.
   * ammo: the same ammo type for the same character, at most its full load in that save. A type the character doesn't
     carry there is left out.
+  * missingAmmo (the Ammo tab): ordinary ammo types that save's characters don't carry yet; types already carried there
+    are dropped, and a character whose inventory that save can't change is left out with the reason.
   * stats: the same stat (its base, qualifier and owner hashes), set to the same value.
   * World and Completion choices ("12:00", "full", "all", a level) and guns the other save can still take (by id) are
     copied as they are; a part that save can't take is left out.
@@ -34,7 +36,7 @@ from collections import Counter
 import money
 import savedit
 
-PARTS = ('money', 'ammo', 'stats', 'world', 'completion', 'guns', 'items', 'consumables', 'outfits', 'garage')
+PARTS = ('money', 'ammo', 'stats', 'world', 'completion', 'guns', 'items', 'consumables', 'missingAmmo', 'outfits', 'garage')
 
 
 def _stat_index(b):
@@ -124,18 +126,49 @@ def _stats(src, dst, changes, skipped):
 
 
 def _guns(dst, choice, skipped):
-    if not choice:
+    if not choice or not isinstance(choice, dict):
         return {}
     import guns
-    offered = {c['key']: {g['id'] for g in c.get('offered') or []} for c in (guns.read(dst).get('characters') or [])}
+    chars = {c['key']: c for c in (guns.read(dst).get('characters') or [])}
     out = {}
-    for who, ids in choice.items():
-        keep = [i for i in (ids or []) if i in offered.get(who, set())]
-        if len(keep) < len(ids or []):
-            skipped.append({'part': 'guns', 'label': 'Guns (%s)' % who.capitalize(), 'why': 'not_offered',
-                            'count': len(ids) - len(keep)})
-        if keep:
-            out[who] = keep
+    seen = {'lucia': set(), 'jason': set()}
+
+    def filter_bucket(src_map, field, label_fmt, why):
+        res = {}
+        for who in ('lucia', 'jason'):
+            want = (src_map or {}).get(who)
+            if not want:
+                continue
+            c = chars.get(who) or {}
+            avail = [g['id'] for g in c.get(field) or [] if g['id'] not in seen[who]]
+            avail_set = set(avail)
+            if want == 'all':
+                if avail:
+                    res[who] = avail
+                    seen[who].update(avail)
+                continue
+            ids = want if isinstance(want, list) else []
+            keep = []
+            for i in ids:
+                if i in avail_set and i not in seen[who]:
+                    keep.append(i)
+                    seen[who].add(i)
+            dropped = len([i for i in ids if i not in seen[who]])
+            if dropped:
+                skipped.append({'part': 'guns', 'label': label_fmt % who.capitalize(), 'why': why, 'count': dropped})
+            if keep:
+                res[who] = keep
+        return res
+
+    # Copy first (preserves the other character's customized gun), then verified, then experimental recipes.
+    copied = filter_bucket(choice.get('copy'), 'copyable', 'Copied guns (%s)', 'not_in_save')
+    verified = filter_bucket(choice, 'offered', 'Guns (%s)', 'not_offered')
+    exp = filter_bucket(choice.get('experimental'), 'experimental', 'Experimental guns (%s)', 'not_offered')
+    out.update(verified)
+    if exp:
+        out['experimental'] = exp
+    if copied:
+        out['copy'] = copied
     return out
 
 
@@ -175,6 +208,30 @@ def _consumables(dst, choice, skipped):
             continue
         ids = None if want == 'all' else {str(x).lower().replace('0x', '') for x in want} if isinstance(want, list) else set()
         keep = [x['id'] for x in c['consumables'] if x['state'] in ('add', 'raise') and (ids is None or x['id'] in ids)]
+        if keep:
+            out[c['key']] = keep
+    return out
+
+
+def _missing_ammo(dst, choice, skipped):
+    """A missingAmmo choice as that save can take it: per character, the ordinary ammo types it doesn't carry yet
+    ('all' as those ids); types already carried there are dropped, as ammo.py would leave them."""
+    if not choice:
+        return {}
+    import ammo as ammo_add
+    if not isinstance(choice, dict):
+        skipped.append({'part': 'missingAmmo', 'label': 'Missing ammo', 'why': 'bad_request'})
+        return {}
+    out = {}
+    for c in ammo_add.read(dst)['characters']:
+        want = choice.get(c['key'])
+        if not want:
+            continue
+        if c['problem']:
+            skipped.append({'part': 'missingAmmo', 'label': 'Missing ammo (%s)' % c['name'], 'why': c['problem']})
+            continue
+        ids = None if want == 'all' else {str(x).lower().replace('0x', '') for x in want} if isinstance(want, list) else set()
+        keep = [x['id'] for x in c['missing'] if ids is None or x['id'] in ids]
         if keep:
             out[c['key']] = keep
     return out
@@ -277,6 +334,9 @@ def translate(src, dst, edits, limit=None):
     co = _consumables(dst, edits.get('consumables'), skipped)
     if co:
         out['consumables'] = co
+    ma = _missing_ammo(dst, edits.get('missingAmmo'), skipped)
+    if ma:
+        out['missingAmmo'] = ma
     of = _outfits(dst, edits.get('outfits'), skipped)
     if of:
         out['outfits'] = of
@@ -294,6 +354,7 @@ def translate(src, dst, edits, limit=None):
     pieces += [('guns', None)] if out.get('guns') else []
     pieces += [('items', None)] if out.get('items') else []
     pieces += [('consumables', None)] if out.get('consumables') else []
+    pieces += [('missingAmmo', None)] if out.get('missingAmmo') else []
     pieces += [('outfits', None)] if out.get('outfits') else []
     pieces += [('garage', None)] if out.get('garage') else []
     bad = []
@@ -315,7 +376,7 @@ def translate(src, dst, edits, limit=None):
             out[part].pop(k, None)
             skipped.append({'part': part, 'label': k, 'why': why})
         else:
-            out.pop(part, None) if part in ('guns', 'items', 'consumables', 'outfits', 'garage') else out.__setitem__(part, [])
+            out.pop(part, None) if part in ('guns', 'items', 'consumables', 'missingAmmo', 'outfits', 'garage') else out.__setitem__(part, [])
             skipped.append({'part': part, 'label': part, 'why': why})
     for part in ('world', 'completion'):
         if part in out and not out[part]:
@@ -332,10 +393,15 @@ def count(edits):
         n += sum(len(c or {}) for c in v.values()) if k in ('levels', 'growth') and isinstance(v, dict) else \
             len(v or {}) if k in ('lucia', 'jason') and isinstance(v, dict) else 1
     n += len(edits.get('completion') or {})
-    n += sum(len(v or []) for v in (edits.get('guns') or {}).values())
+    g = edits.get('guns') or {}
+    n += sum(len(g.get(w) or []) for w in ('lucia', 'jason') if isinstance(g.get(w), list))
+    for sub in ('experimental', 'copy'):
+        n += sum(len(v) for v in (g.get(sub) or {}).values() if isinstance(v, list))
     n += len((edits.get('items') or {}).get('add') or [])
     n += sum(len(v) for v in (edits.get('consumables') or {}).values() if isinstance(v, list))
+    n += sum(len(v) for v in (edits.get('missingAmmo') or {}).values() if isinstance(v, list))
     n += sum(len(v) for v in (edits.get('outfits') or {}).values() if isinstance(v, list))
     ga = edits.get('garage') or {}
     n += len(ga.get('add') or []) + len((ga.get('properties') or {}).get('give') or []) + len(ga.get('plates') or [])
+    n += sum(len(u.get('add') or []) for u in (ga.get('upgrades') or []) if isinstance(u, dict))
     return n

@@ -170,12 +170,28 @@ def packed_address(text):
     return addr.packed
 
 
+def advertise_setting(value):
+    """Interpret --advertise-address / DT_ADVERTISE (issue #56). 'global' is the experimental send-back keyword
+    (advertise a global IPv6 on the console's prefix instead of the PC's link-local address, handled per connection in
+    serve_command); any other non-empty value is a literal IP to pin; empty means auto-detect per connection. Returns
+    (mode, packed) where mode is 'global', 'pin' or 'auto'. Raises ValueError for a value that is neither 'global' nor a
+    valid IP, so main() can report it the same way it always has."""
+    if not value:
+        return 'auto', None
+    if value.strip().lower() == 'global':
+        return 'global', None
+    return 'pin', packed_address(value)
+
+
 def derive_session(sock, oracle_host, oracle_port, client_value, server_value):
     return derive_with_oracle(oracle_host, oracle_port, client_value, server_value)
 
 
 LAST_SEARCH = [None, 0.0]           # (address, monotonic time) of the console's latest SRCH
 BUSY = threading.Event()            # set while a command connection is being served
+POWER_REQUESTS = {}                 # peer IP -> power requests this send-back (issue #56 global-IPv6 auto-fallback)
+DATA_SEEN = set()                   # peer IPs that have opened a data connection, so a working console is left alone
+AUTO_GLOBAL_AFTER = 2               # advertise a global IPv6 instead of link-local after this many power requests with no data
 
 
 def srch_response():
@@ -300,6 +316,22 @@ def console_info(hardware, product_code, np_env, version_a, version_b, data_addr
         struct.pack_into("<I", body, 44, version_b)
         body[48:64] = address
     return bytes(body)
+
+
+def format_data_address(packed):
+    """A 16-byte packed data address as readable text for the send-back diagnostic log, noting whether an IPv6
+    address is link-local (fe80::...). This is the local network address the console is told to open the data
+    connection to; it involves no account or save data."""
+    try:
+        addr = ipaddress.ip_address(bytes(packed))
+    except ValueError:
+        return packed.hex()
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        return f"IPv4 {mapped}"
+    if addr.is_link_local:
+        return f"IPv6 link-local {addr}"
+    return f"IPv6 {addr}"
 
 
 def recv_body(sock, key, nonce_prefix, sequence, size):
@@ -462,6 +494,47 @@ def select_link_local(sock, attempts, retry=None):
     return local_link_local(sock, attempts.get(peer, 0))
 
 
+def local_global_ipv6(sock):
+    """A global (routable) IPv6 on the interface carrying this command connection, preferring one that shares the
+    peer's /64 prefix. For the experimental DT_ADVERTISE=global send-back path (issue #56): a console that will not
+    open the data connection to the PC's link-local address may accept a global one on the same prefix."""
+    local = ipaddress.ip_address(sock.getsockname()[0].split("%")[0])
+    local = getattr(local, "ipv4_mapped", None) or local
+    try:
+        peer = ipaddress.ip_address(sock.getpeername()[0].split("%")[0])
+    except (ValueError, OSError):
+        peer = None
+    adapter = None
+    for name, addresses in adapter_addresses().items():
+        ips = [ipaddress.ip_address(address.split("%")[0]) for address in addresses]
+        if local not in ips:
+            continue
+        adapter = name
+        routable = sorted({a for a in ips if a.version == 6 and not a.is_link_local
+                           and not a.is_loopback and not a.is_unspecified and not a.is_multicast}, key=int)
+        if peer is not None and peer.version == 6:
+            same_prefix = [a for a in routable if (int(a) >> 64) == (int(peer) >> 64)]
+            if same_prefix:
+                return same_prefix[0].packed
+        if routable:
+            return routable[0].packed
+        break
+    raise LocalIPv6Unavailable(adapter)
+
+
+def should_advertise_global(peer_ip):
+    """Whether the extended (IPv6) send-back should advertise a global IPv6 for this peer instead of the PC's
+    link-local address (issue #56). True when DT_ADVERTISE=global forces it, or (unless DT_NO_AUTO_GLOBAL=1) when the
+    console has sent AUTO_GLOBAL_AFTER power requests without ever opening a data connection — the signature of a
+    console that can't reach the link-local address. Returns (want, why)."""
+    if os.environ.get("DT_ADVERTISE", "").lower() == "global":
+        return True, "DT_ADVERTISE=global"
+    if (os.environ.get("DT_NO_AUTO_GLOBAL") != "1" and peer_ip not in DATA_SEEN
+            and POWER_REQUESTS.get(peer_ip, 0) >= AUTO_GLOBAL_AFTER):
+        return True, "the console hasn't opened the data connection after %d tries" % POWER_REQUESTS.get(peer_ip, 0)
+    return False, None
+
+
 def serve_command(sock, oracle_host, oracle_port, prepare_ipv6=None, address_attempts=None):
     if address_attempts is None:
         address_attempts = {}
@@ -495,16 +568,40 @@ def serve_command(sock, oracle_host, oracle_port, prepare_ipv6=None, address_att
             version_a = struct.unpack_from("<I", body, 76)[0]
             version_b = struct.unpack_from("<I", body, 84)[0]
             extended = wants_extended(body)
+            # IPv4 send-back (issue #48): the answer 1.30.0 gave every console, so the data comes over IPv4
+            forced = extended and os.environ.get("DT_FORCE_LEGACY") == "1"
+            if forced:
+                extended = False
             if extended:
-                address = select_link_local(sock, address_attempts, sub if cmd == 0x91 else None)
+                peer_ip = sock.getpeername()[0]
+                if cmd in (0x91, 0x93):
+                    POWER_REQUESTS[peer_ip] = POWER_REQUESTS.get(peer_ip, 0) + 1
+                # Advertise a global IPv6 instead of link-local when forced (DT_ADVERTISE=global) or after the console
+                # has re-sent the power request a couple of times without opening a data connection (issue #56). A
+                # working console opens its data connection after the first answer (DATA_SEEN), so it stays on link-local.
+                want_global, why = should_advertise_global(peer_ip)
+                if want_global:
+                    try:
+                        address = local_global_ipv6(sock)
+                        print("[compat] advertising a global IPv6 data address (%s)" % why, flush=True)
+                    except LocalIPv6Unavailable:
+                        address = select_link_local(sock, address_attempts, sub if cmd == 0x91 else None)
+                        print("[compat] wanted a global IPv6 data address but found none; using link-local", flush=True)
+                else:
+                    address = select_link_local(sock, address_attempts, sub if cmd == 0x91 else None)
                 if prepare_ipv6 is None:
                     raise ValueError("IPv6 data listener was not configured")
                 prepare_ipv6()
                 print("[compat] the PS5 asked for the newer console info: IPv6 data, oracle keys", flush=True)
             else:
                 address = DATA_ADDRESS
-                print("[compat] legacy console info and data listener", flush=True)
+                print("[compat] IPv4 send-back: the PS5 asked for the newer console info and gets the legacy one" if forced
+                      else "[compat] legacy console info and data listener", flush=True)
             response_body = console_info(hardware, product_code, body[56:73], version_a, version_b, address, extended)
+            print(f"[compat] console info advertises data address {format_data_address(address)} port {DATA_PORT}", flush=True)
+            if os.environ.get("DT_LOG_CONSOLE_INFO") == "1":
+                print(f"[compat] console info bytes (72, echoes the console's own ids; no account or save data): "
+                      f"{response_body.hex()}", flush=True)
             result = 0
             if cmd == 0x91:
                 cache_pairing_prefix(body)
@@ -558,6 +655,7 @@ def serve_command(sock, oracle_host, oracle_port, prepare_ipv6=None, address_att
 def data_server(listener, oracle_host, oracle_port):
     while True:
         client, address = listener.accept()
+        DATA_SEEN.add(address[0])        # a data connection opened: this console works, leave it on link-local (#56)
         print(f"[data] connection from {address}", flush=True)
         with client:
             try:
@@ -710,11 +808,17 @@ def main():
         parser.error("--ipv6 requires --advertise-address")
     if args.advertise_address:
         try:
-            DATA_ADDRESS = packed_address(args.advertise_address)
+            mode, pinned = advertise_setting(args.advertise_address)
         except ValueError as exc:
             parser.error(f"--advertise-address is not a valid IP address: {exc}")
-        ADDRESS_PINNED = True
-        print(f"[ddp] advertising the pinned data address {args.advertise_address}", flush=True)
+        if mode == 'global':
+            # the experimental keyword, not a literal to pin; serve_command advertises a global IPv6 per connection
+            os.environ["DT_ADVERTISE"] = "global"
+            print("[compat] DT_ADVERTISE=global: advertising a global IPv6 data address for send-back (issue #56)", flush=True)
+        else:
+            DATA_ADDRESS = pinned
+            ADDRESS_PINNED = True
+            print(f"[ddp] advertising the pinned data address {args.advertise_address}", flush=True)
     print(f"[oracle] deriving command and data keys via {args.oracle_host}:{args.oracle_port}", flush=True)
     family = socket.AF_INET6 if args.ipv6 else socket.AF_INET
     bind_address = "::" if args.ipv6 else "0.0.0.0"

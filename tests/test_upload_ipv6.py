@@ -1,6 +1,7 @@
 import io
 import ipaddress
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -113,7 +114,7 @@ class LocalIPv6Tests(unittest.TestCase):
                  '[data] GFP5 file complete id=1 bytes=8 path=save0', '[cmd] response complete cmd=0xb3',
                  '[cmd] response complete cmd=0x94']
         calls = self.upload_stages(lines)
-        self.assertTrue(any(c.args == ('transferring',) and c.kwargs == {'hint': None} for c in calls))
+        self.assertTrue(any(c.args == ('transferring',) and c.kwargs == {'hint': None, 'keyBusy': False} for c in calls))
         self.assertEqual(calls[-1].args, ('uploaded',))
 
     def test_repeated_control_disconnects_then_data_connection(self):
@@ -202,7 +203,7 @@ class LocalIPv6Tests(unittest.TestCase):
         calls = self.upload_stages(['response complete cmd=0xb3', 'response complete cmd=0x94',
                                     'GFP5 file complete id=1 bytes=8 path=save0'])
         hint = next(i for i, c in enumerate(calls) if c.kwargs.get('hint') == 'upload_no_files_yet')
-        self.assertEqual([(c.args, c.kwargs) for c in calls[hint + 1:]], [(('transferring',), {'hint': None}), (('uploaded',), {})])
+        self.assertEqual([(c.args, c.kwargs) for c in calls[hint + 1:]], [(('transferring',), {'hint': None, 'keyBusy': False}), (('uploaded',), {})])
 
     # pull request #40, from Isaac吃人's report (GitHub issue #43): a request the transfer code had no answer for, then a
     # close before any file. The source ends the control connection after a control request it doesn't support, so the
@@ -317,3 +318,227 @@ class UnansweredRequestLineTests(unittest.TestCase):
         self.assertIn('[compat] no registry value cmd=0xb5 sub=30 key=0x8c0 type=1 size=3', lines)
         compat = [line for line in lines if line.startswith('[compat]')]
         self.assertFalse([line for line in compat if '%x' % self.USER in line.lower()])
+
+
+class IPv4SendBackTests(unittest.TestCase):
+    """IPv4 send-back (issue #48): with DT_FORCE_LEGACY=1 a PS5 that asks for the newer console info (01000000 at bytes
+    52-55 of its power request) gets the legacy one, the reply every console got in 1.30.0, so its data comes over IPv4;
+    without it the newer reply and the IPv6 data listener, as before."""
+    LINK_LOCAL = bytes.fromhex('fe80000000000000' + '0000000000000001')
+
+    def setUp(self):
+        dt_source.POWER_REQUESTS.clear()
+        dt_source.DATA_SEEN.clear()
+
+    @staticmethod
+    def power_request(extended=True):
+        body = bytearray(88)
+        struct.pack_into('<I', body, 44, 3)                 # hardware 3, as a PS5 Pro or Slim on 14.23
+        struct.pack_into('<I', body, 48, 0x292)
+        if extended:
+            body[52:56] = dt_source.EXTENDED_FLAG
+        struct.pack_into('<I', body, 76, 0x14230000)
+        struct.pack_into('<I', body, 84, 1)
+        return bytes(body)
+
+    def serve(self, env, extended=True):
+        """serve_command over a 0x93 power request and a 0x92 that ends it: what it sent, its lines, the IPv6 listener's
+        preparation and the link-local pick (both mocks)."""
+        records = [b'', struct.pack('<BBHIQ', 0x93, 5, 0x140, 0, 88), self.power_request(extended),
+                   struct.pack('<BBHIQ', 0x92, 6, 0x140, 0, 0)]
+        sent, out, prepare = [], io.StringIO(), Mock()
+        keep = lambda sock, key, nonce, sequence, data: sent.append(data)
+        environ = {k: v for k, v in os.environ.items() if k != 'DT_FORCE_LEGACY'}
+        environ.update(env)
+        with patch.dict(os.environ, environ, clear=True), \
+                patch.object(dt_source, 'recv_exact', return_value=bytes(64)), \
+                patch.object(dt_source, 'derive_session', return_value=(b'k', b'k', b'n', b'n')), \
+                patch.object(dt_source, 'recv_record', side_effect=lambda *args: records.pop(0)), \
+                patch.object(dt_source, 'send_command_record', side_effect=keep), \
+                patch.object(dt_source, 'select_link_local', return_value=self.LINK_LOCAL) as pick, redirect_stdout(out):
+            sock = Mock()
+            sock.getpeername.return_value = ('fe80::abcd%3', 1234)
+            sock.getsockname.return_value = ('fe80::1%3', 1005)
+            dt_source.serve_command(sock, 'oracle', 0, prepare, {})
+        self.assertEqual(records, [])
+        return sent, out.getvalue().splitlines(), prepare, pick
+
+    def test_forced_gives_the_legacy_console_info(self):
+        sent, lines, prepare, pick = self.serve({'DT_FORCE_LEGACY': '1'})
+        self.assertEqual(sent[0], struct.pack('<BBHIQ', 0x93, 5, 0x140, 0, 72))
+        info = sent[1]
+        self.assertEqual(struct.unpack_from('<I', info, 40)[0], 1)                 # the legacy layout
+        self.assertEqual(info[48:64], dt_source.DATA_ADDRESS)                       # the IPv4 data address
+        prepare.assert_not_called()
+        pick.assert_not_called()
+        self.assertIn('[compat] IPv4 send-back: the PS5 asked for the newer console info and gets the legacy one', lines)
+        self.assertNotIn('[compat] legacy console info and data listener', lines)
+
+    def test_not_forced_gives_the_newer_console_info(self):
+        sent, lines, prepare, pick = self.serve({})
+        self.assertEqual(sent[1][56:72], self.LINK_LOCAL)
+        prepare.assert_called_once()
+        pick.assert_called_once()
+        self.assertIn('[compat] the PS5 asked for the newer console info: IPv6 data, oracle keys', lines)
+
+    def test_auto_fallback_advertises_global_after_repeated_power_requests(self):
+        # issue #56: after the console has re-sent the power request without opening a data connection, advertise a
+        # global IPv6 instead of link-local. Pre-seed one below the threshold so this request crosses it.
+        GLOBAL = bytes.fromhex('20010db8000000000000000000000abc')
+        dt_source.POWER_REQUESTS['fe80::abcd%3'] = dt_source.AUTO_GLOBAL_AFTER - 1
+        with patch.object(dt_source, 'local_global_ipv6', return_value=GLOBAL) as glob:
+            sent, lines, prepare, pick = self.serve({})
+        glob.assert_called_once()
+        pick.assert_not_called()
+        self.assertEqual(sent[1][56:72], GLOBAL)
+        self.assertTrue(any('advertising a global IPv6 data address' in l for l in lines))
+
+    def test_a_working_console_with_a_data_connection_stays_on_link_local(self):
+        # a console that already opened a data connection is never auto-switched, even past the threshold
+        dt_source.POWER_REQUESTS['fe80::abcd%3'] = dt_source.AUTO_GLOBAL_AFTER + 5
+        dt_source.DATA_SEEN.add('fe80::abcd%3')
+        sent, lines, prepare, pick = self.serve({})
+        pick.assert_called_once()
+        self.assertEqual(sent[1][56:72], self.LINK_LOCAL)
+
+    def test_a_console_that_asks_for_the_legacy_info_is_unchanged(self):
+        for env in ({}, {'DT_FORCE_LEGACY': '1'}):
+            sent, lines, prepare, pick = self.serve(env, extended=False)
+            self.assertEqual(sent[1][48:64], dt_source.DATA_ADDRESS)
+            self.assertIn('[compat] legacy console info and data listener', lines)
+            prepare.assert_not_called()
+
+
+class TransferPathNoteTests(unittest.TestCase):
+    """The Show details lines for how far the PS5 got (issue #48): it searched, and which answer it got."""
+
+    def test_the_answer_the_ps5_got(self):
+        note = app.transfer_path_note
+        self.assertEqual(note('[compat] the PS5 asked for the newer console info: IPv6 data, oracle keys'),
+                         'The PS5 asked for the newer kind of answer: its data comes over IPv6.')
+        self.assertEqual(note('[compat] IPv4 send-back: the PS5 asked for the newer console info and gets the legacy one'),
+                         'The PS5 asked for the newer kind of answer and got the older one (IPv4 send-back): '
+                         'its data comes over IPv4.')
+        self.assertEqual(note('[compat] legacy console info and data listener'),
+                         'The PS5 got the older kind of answer: its data comes over IPv4.')
+        for other in ('[cmd] 0x91 sub=1 version=0x140 body=88', '[compat] unsupported control request cmd=0xc0 sub=8 size=0',
+                      '[ddp] 192.168.1.20: SRCH', ''):
+            self.assertIsNone(note(other))
+
+    def test_the_search_line(self):
+        self.assertTrue(app.SEARCH_LINE.match('[ddp] 192.168.1.20: srch'))
+        self.assertTrue(app.SEARCH_LINE.match('[ddp] fe80::1%4: srch'))
+        self.assertFalse(app.SEARCH_LINE.match('[ddp] advertising data address 192.168.1.5 (route toward 192.168.1.20), '
+                                               'data port 1005'))
+        self.assertFalse(app.SEARCH_LINE.match('[ddp] 192.168.1.20: launch4'))
+
+
+class ShouldAdvertiseGlobalTests(unittest.TestCase):
+    """The send-back global-IPv6 decision (issue #56): forced by DT_ADVERTISE=global, or auto after repeated power
+    requests with no data connection; never when the console has already opened a data connection."""
+
+    def setUp(self):
+        dt_source.POWER_REQUESTS.clear()
+        dt_source.DATA_SEEN.clear()
+        for k in ('DT_ADVERTISE', 'DT_NO_AUTO_GLOBAL'):
+            os.environ.pop(k, None)
+
+    tearDown = setUp
+
+    def test_off_by_default(self):
+        self.assertEqual(dt_source.should_advertise_global('2001:db8::5'), (False, None))
+
+    def test_forced_by_env(self):
+        os.environ['DT_ADVERTISE'] = 'global'
+        want, why = dt_source.should_advertise_global('2001:db8::5')
+        self.assertTrue(want); self.assertEqual(why, 'DT_ADVERTISE=global')
+
+    def test_auto_after_threshold_with_no_data(self):
+        ip = '2001:db8::5'
+        dt_source.POWER_REQUESTS[ip] = dt_source.AUTO_GLOBAL_AFTER - 1
+        self.assertEqual(dt_source.should_advertise_global(ip)[0], False)
+        dt_source.POWER_REQUESTS[ip] = dt_source.AUTO_GLOBAL_AFTER
+        self.assertTrue(dt_source.should_advertise_global(ip)[0])
+
+    def test_never_once_a_data_connection_opened(self):
+        ip = '2001:db8::5'
+        dt_source.POWER_REQUESTS[ip] = dt_source.AUTO_GLOBAL_AFTER + 5
+        dt_source.DATA_SEEN.add(ip)
+        self.assertEqual(dt_source.should_advertise_global(ip)[0], False)
+
+    def test_auto_can_be_disabled_but_force_still_wins(self):
+        ip = '2001:db8::5'
+        dt_source.POWER_REQUESTS[ip] = dt_source.AUTO_GLOBAL_AFTER + 1
+        os.environ['DT_NO_AUTO_GLOBAL'] = '1'
+        self.assertEqual(dt_source.should_advertise_global(ip)[0], False)
+        os.environ['DT_ADVERTISE'] = 'global'
+        self.assertTrue(dt_source.should_advertise_global(ip)[0])
+
+
+class AdvertiseSettingTests(unittest.TestCase):
+    """--advertise-address / DT_ADVERTISE parsing (issue #56): 'global' is a keyword, not a literal IP."""
+
+    def test_global_keyword_is_not_pinned(self):
+        self.assertEqual(dt_source.advertise_setting('global'), ('global', None))
+        self.assertEqual(dt_source.advertise_setting('  GLOBAL '), ('global', None))
+
+    def test_empty_means_auto(self):
+        self.assertEqual(dt_source.advertise_setting(''), ('auto', None))
+        self.assertEqual(dt_source.advertise_setting(None), ('auto', None))
+
+    def test_a_literal_ip_is_pinned(self):
+        mode, packed = dt_source.advertise_setting('192.168.0.5')
+        self.assertEqual(mode, 'pin')
+        self.assertEqual(packed, ipaddress.ip_address('::ffff:192.168.0.5').packed)
+        self.assertEqual(dt_source.advertise_setting('fe80::1')[0], 'pin')
+
+    def test_a_bad_value_raises(self):
+        with self.assertRaises(ValueError):
+            dt_source.advertise_setting('notanip')
+
+
+class LocalGlobalIPv6Tests(unittest.TestCase):
+    """The experimental DT_ADVERTISE=global send-back path (issue #56): advertise a global IPv6 on the peer's
+    prefix instead of the PC's link-local address."""
+
+    def setUp(self):
+        self.sock = Mock()
+        self.sock.getsockname.return_value = ('192.0.2.1', 1234)
+
+    def test_prefers_a_global_address_on_the_peers_prefix(self):
+        self.sock.getpeername.return_value = ('2001:db8:1::5', 41234)
+        adapters = {'Wi-Fi': ['192.0.2.1', 'fe80::2%5', '2001:db8:9::a', '2001:db8:1::b'],
+                    'VPN': ['2001:db8:1::c']}
+        with patch.object(dt_source, 'adapter_addresses', return_value=adapters):
+            self.assertEqual(dt_source.local_global_ipv6(self.sock),
+                             ipaddress.IPv6Address('2001:db8:1::b').packed)
+
+    def test_falls_back_to_any_global_when_no_prefix_match(self):
+        self.sock.getpeername.return_value = ('198.51.100.9', 41234)   # IPv4 peer: no prefix to match
+        adapters = {'Wi-Fi': ['192.0.2.1', 'fe80::2%5', '2001:db8:9::a']}
+        with patch.object(dt_source, 'adapter_addresses', return_value=adapters):
+            self.assertEqual(dt_source.local_global_ipv6(self.sock),
+                             ipaddress.IPv6Address('2001:db8:9::a').packed)
+
+    def test_raises_when_only_link_local_is_available(self):
+        self.sock.getpeername.return_value = ('2001:db8:1::5', 41234)
+        adapters = {'Wi-Fi': ['192.0.2.1', 'fe80::2%5']}
+        with patch.object(dt_source, 'adapter_addresses', return_value=adapters):
+            with self.assertRaises(dt_source.LocalIPv6Unavailable):
+                dt_source.local_global_ipv6(self.sock)
+
+
+class FormatDataAddressTests(unittest.TestCase):
+    """The send-back diagnostic that logs the data address the console is told to use (issue #56)."""
+
+    def test_ipv4_mapped(self):
+        packed = bytes.fromhex("00000000000000000000ffffc0a8006f")
+        self.assertEqual(dt_source.format_data_address(packed), "IPv4 192.168.0.111")
+
+    def test_ipv6_link_local_is_flagged(self):
+        packed = ipaddress.ip_address("fe80::a1b:2c3d:4e5f:6071").packed
+        self.assertEqual(dt_source.format_data_address(packed), "IPv6 link-local fe80::a1b:2c3d:4e5f:6071")
+
+    def test_ipv6_global(self):
+        packed = ipaddress.ip_address("2001:db8::abcd").packed
+        self.assertEqual(dt_source.format_data_address(packed), "IPv6 2001:db8::abcd")

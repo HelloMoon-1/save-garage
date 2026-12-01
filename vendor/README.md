@@ -40,6 +40,22 @@ Changes made for Save Garage:
   value from there, or from the file `DT_USER_REGISTRY` names. When the save's own download has no value for the user,
   the app names the newest download from that PS5 that has one, since a save deleted from the PS5 can't be downloaded
   again. Every other key gets the same answer as before, and so does `0x8c0` without a value.
+- `dt_backend.py` (from GarlicTransfer PR #51, commit `05f14835`): after Data Transfer approval, `open_data_channel()`
+  tries the selected host and then the console's IPv4 address on port 1005, retrying for up to 120 seconds while the
+  console finishes preparing instead of failing immediately with `ConnectionRefusedError`.
+- `dt_source.py` (1.38.0, GitHub issue #56): the send-back log names the data address the console info advertises
+  (`[compat] console info advertises data address ...`), saying whether an IPv6 address is link-local, so a console
+  that never opens the data connection can be told what it was pointed at. With `DT_LOG_CONSOLE_INFO=1` the log also
+  carries the 72 console-info bytes (which echo the console's own ids; no account or save data). Diagnostic only.
+  `DT_ADVERTISE=global` makes the extended (IPv6) console info advertise a global IPv6 address on the peer's prefix
+  instead of the PC's link-local one (`local_global_ipv6()`), for a console that won't open the data connection to a
+  link-local target; it falls back to the link-local address when no global one is available. Experimental, off by
+  default. `global` is accepted as a keyword by `--advertise-address` / `DT_ADVERTISE` (`advertise_setting()`), so it
+  no longer fails the literal-IP check at startup. Confirmed to fix send-back on a CFI-7121 PS5 Pro (GitHub issue #56).
+  It also happens on its own: when a console re-sends the power request `AUTO_GLOBAL_AFTER` times without ever opening a
+  data connection (`DATA_SEEN`), `should_advertise_global()` switches that console to a global IPv6 with no switch set;
+  a console that opens its data connection stays on link-local. `DT_NO_AUTO_GLOBAL=1` turns the automatic switch off.
+  The app exposes the forced form as the "Send over your main IPv6 address" option (`job_upload`'s `global_ipv6`).
 - Modules this app doesn't use (`dt_export_zip.py`, `dt_ftp_server.py`, `dt_save_editor.py`) and the `local_worker`
   and `ncdt_oracle` folders for jailbroken consoles are not included.
 
