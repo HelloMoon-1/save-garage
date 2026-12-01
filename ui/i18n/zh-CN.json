@@ -1,4 +1,10 @@
 {
+"Unassigned": "未指定",
+"Registration": "登记车型",
+"Owner": "所有者",
+"The requested wait has ended. You can try again.": "服务要求的等待时间已结束，可以重试。",
+"Retry saving this slot": "重新提交此存档",
+"Retrying this save with GarlicSaves…": "正在向 GarlicSaves 重新提交或查询已有任务…",
 "This slot has garage edits saved by an earlier release. Send the prepared save to your PS5 and download it again before editing it with the new Garage.": "此槽位保留了旧版车库的修改。先把已打包的存档传回 PS5，再重新下载，就能用新版车库继续编辑。",
 "For Scooter Brothers delivery, keep the vehicle in a garage where delivery has worked in this save. Vehicles parked in an impound may be unavailable by phone.": "需要飞车兄弟送车时，建议保留本档里已经成功召唤过这辆车的车库。停在扣押场的载具可能无法通过电话召唤。",
 "Delivery of this special vehicle can depend on the garage. Use this space anyway?": "这类特殊载具能否召唤可能取决于车库。仍要存入这个车位吗？",

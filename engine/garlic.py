@@ -561,8 +561,8 @@ class Garlic:
         given_up()
         raise GarlicError('job timed out')
 
-    def _submit(self, fields, file_path, filename, on_status=None, extra_files=()):
-        if self.limited():                      # a rate limit GarlicSaves announced is still on: nothing goes out (issue #49)
+    def _submit(self, fields, file_path, filename, on_status=None, extra_files=(), manual_retry=False):
+        if self.limited() and not manual_retry:                      # a rate limit GarlicSaves announced is still on: nothing goes out (issue #49)
             raise RateLimited(429, self.limit_left())
         args = ['-X', 'POST', self.server + '/api/v1/jobs']
         for k, v in fields.items():
@@ -573,7 +573,8 @@ class Garlic:
         last = None
         # Cloudflare sometimes answers 5xx: retry. Not a refusal, which would only be refused again and count against the
         # key's limit. A 5xx to the last try too ends it with Unavailable.
-        for attempt in range(DOWN_TRIES):
+        attempts = 1 if manual_retry else DOWN_TRIES
+        for attempt in range(attempts):
             try:
                 j = self._json(args)
                 if j.get('job_id'):
@@ -585,7 +586,8 @@ class Garlic:
                 raise
             except GarlicError as e:
                 last = e
-            time.sleep(3 + attempt * 3)
+            if attempt + 1 < attempts:
+                time.sleep(3 + attempt * 3)
         raise last
 
     def _result(self, job_id, path):
@@ -699,8 +701,9 @@ class Garlic:
                         raise
             return invalid
 
-    def encrypt(self, workspace_zip, account_id_hex, out_path, on_status=None, on_job=None):
-        jid = self._submit({'operation': 'encrypt', 'account_id': account_id_hex, 'platform': 'ps5'}, workspace_zip, 'workspace.zip', on_status)
+    def encrypt(self, workspace_zip, account_id_hex, out_path, on_status=None, on_job=None, *, job_id=None, manual_retry=False):
+        jid = job_id or self._submit({'operation': 'encrypt', 'account_id': account_id_hex, 'platform': 'ps5'},
+                                     workspace_zip, 'workspace.zip', on_status, manual_retry=manual_retry)
         if on_job:
             on_job(jid)
         self._wait(jid, on_status=on_status)

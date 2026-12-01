@@ -132,6 +132,7 @@ from collections import Counter
 
 import featurelib as fl
 import garagedata as gd
+import garagephone
 import money
 import savedit
 
@@ -414,6 +415,14 @@ def _context(s, v):
         rec_ids = {r[K_REC_ID] & M32 for r in recs}
     except (KeyError, ValueError, TypeError, money.SaveError):
         raise fl.FeatureError('garage_layout')
+    aliases = {}
+    for record in recs:
+        raw = _record_raw(record)
+        if raw and len(raw) >= 24:
+            model = struct.unpack_from('<I', raw, 20)[0]
+            if model in garagephone.RECIPES:
+                aliases[record[K_REC_ID] & M32] = model
+    v['aliases'] = aliases
     tracked = set()
     try:
         _all_ints(json.loads(s.text(SEC_TRACK)), tracked)
@@ -653,7 +662,7 @@ def _plates(v, recs):
             continue
         car['index'] = i = by_id[key][0]
         raw = _record_raw(recs[i])
-        m = next((m for m in MODELS.values() if m['item'] == r['item']), None)
+        m = MODELS.get(_registered_model(r, v))
         p = record_plate(raw) if raw is not None else None
         if p is None or m is None or not m['name'] or struct.unpack_from('<I', raw, 16)[0] != J(m['name'] + '_base_spec'):
             car['why'] = 'layout'
@@ -704,12 +713,11 @@ def _upgrades(v, recs, cars):
     kids_by = {}
     for r in v['rows']:
         kids_by.setdefault(r['parent_guid'], []).append(r)
-    by_item = {m['item']: m for m in MODELS.values()}
     out = {}
     for r in v['vehicles']:
         car = cars.get(r['guid']) or {'key': None, 'index': None, 'why': 'layout'}
         why = None if car['why'] in (None, 'no_plate') else car['why']
-        m = by_item.get(r['item'])
+        m = MODELS.get(_registered_model(r, v))
         entry = {'key': car['key'], 'index': car['index'], 'model': m['name'] if m else None,
                  'why': why, 'installed': [], 'canAdd': [], 'blocked': [], 'slots': {}}
         out[r['guid']] = entry
@@ -969,6 +977,14 @@ def _record_mode(a):
     return 'donor' if d is not None and not d['upgrades'] else 'none'
 
 
+def _registered_model(row, view):
+    if row['item'] in garagephone.SEDAN_ITEMS:
+        model = view.get('aliases', {}).get(row['cols'][V_KEY] & M32)
+        if model in MODELS:
+            return model
+    return next((mh for mh, model in MODELS.items() if model['item'] == row['item']), None)
+
+
 def _plan(req, v, ctx):
     owned = v['owned']
     gives = [pid for pid in req['give'] if pid not in owned]
@@ -1004,7 +1020,7 @@ def _plan(req, v, ctx):
             raise fl.FeatureError('bad_request')        # a plate goes in a record: a car without one has none
         spot = a['spot']
         if spot is None:
-            if any(r['item'] == MODELS[a['model']]['item'] for r in v['vehicles']):
+            if any(_registered_model(r, v) == a['model'] for r in v['vehicles']):
                 continue                                # owned already: applying the edit again changes nothing
             pick = None
             prio = {'garage': 0, 'unavailable': 0, 'safehouse': 1, 'story': 1, 'edition': 2}
@@ -1034,7 +1050,7 @@ def _plan(req, v, ctx):
                 raise fl.FeatureError('bad_spot')
             g = gs[0]
             if k is None:
-                if g['row'] is not None and any(r['parent_guid'] == g['row']['guid'] and r['item'] == MODELS[a['model']]['item']
+                if g['row'] is not None and any(r['parent_guid'] == g['row']['guid'] and _registered_model(r, v) == a['model']
                                                 for r in v['vehicles']):
                     continue                            # that garage holds the model already: applying again changes nothing
                 k = next((x for x in SPOT_ORDER[(g['capacity'], ambient)] if (pid, ambient, x) not in taken), None)
@@ -1044,7 +1060,7 @@ def _plan(req, v, ctx):
                 raise fl.FeatureError('bad_spot')
             if (pid, ambient, k) in taken:
                 here = [r for r in v['vehicles'] if g['row'] is not None and r['parent_guid'] == g['row']['guid'] and r['slot'] == SPOT[k]]
-                if here and here[0]['item'] == MODELS[a['model']]['item']:
+                if here and _registered_model(here[0], v) == a['model']:
                     continue                            # that very car is there: applying the edit again changes nothing
                 raise fl.FeatureError('spot_taken')
             pick = (g, k)
@@ -1141,7 +1157,7 @@ def _main_row(guid, parent_guid, item, slot, qty=1, eq=False):
 def _vehicle_row(guid, parent_guid, item, slot, park, serial, key, bits, prop, preset):
     return {'list': 2, 'guid': guid, 'parent_guid': parent_guid, G: guid, I: item & M32, S: slot & M32, Q: 1, F: False,
             V_IMPOUND: 0, V_PARK: _s32(park), V_SERIAL: _s32(serial), V_B3: 0, V_A5: 0, V_KEY: _s32(key), V_BITS: bits,
-            V_OWNER: 0, V_PROP: _s32(prop), V_REPAIR: 0, V_PRESET: _s32(preset), V_X95: True, V_RADIO: 0}
+            V_OWNER: _s32(J('player_lucia')), V_PROP: _s32(prop), V_REPAIR: 0, V_PRESET: _s32(preset), V_X95: True, V_RADIO: 0}
 
 
 def _build(v, ctx, gives, adds, upgrades=()):
@@ -1150,6 +1166,12 @@ def _build(v, ctx, gives, adds, upgrades=()):
     serial_taken = set(ctx['serials']) | set(ctx['tracked']) | {e['serial'] for e in EDITIONS.values()} | \
         {e['kit'] for e in EDITIONS.values()}
     key_taken = set(ctx['records']) | set(ctx['keys']) | set(ctx['tracked'])
+    registered, nicknames = set(), set()
+    for inv in v['invs']:
+        vehicles = inv.get(K_VEH) or {}
+        registered.update(x & M32 for x in money._data(vehicles.get(I)))
+        nicknames.update((x & M32, y & M32) for x, y in zip(money._data(vehicles.get(V_B3)), money._data(vehicles.get(V_A5))))
+    registered.update(MODELS[a['model']]['item'] for a in adds)
     rows, records, objects = [], [], []
     garage_guid = {}                                    # (pid, ambient) -> the garage GUID of a planned property
     for pid in gives:
@@ -1192,8 +1214,28 @@ def _build(v, ctx, gives, adds, upgrades=()):
         if a['mode'] == 'donor':
             key = _fresh32('sgarage/record/%08x/%d' % (mh, block[0] & M32), key_taken)
             records.append((key, gd.DONORS[mh], a['plate']))
-        rows.append(_vehicle_row(block[0], gguid, MODELS[mh]['item'], SPOT[k], SPOT[k], serial, key,
-                                 PARKED_BITS if key else 0, g['pid'], 0))
+        item, bits, preset = MODELS[mh]['item'], PARKED_BITS if key else 0, 0
+        first_name = last_name = 0
+        if mh in garagephone.RECIPES:
+            item = next((x for x in garagephone.SEDAN_ITEMS if x not in registered), None)
+            if item is None:
+                raise fl.FeatureError('vehicle_limit')
+            registered.add(item)
+            first_name = garagephone.LABELS.get(mh, mh)
+            last_name = next((x for x in garagephone.SUFFIXES if (first_name, x) not in nicknames), None)
+            if last_name is None:
+                raise fl.FeatureError('vehicle_limit')
+            nicknames.add((first_name, last_name))
+            spec, preset, parts = garagephone.RECIPES[mh]
+            if not key:
+                raw = garagephone.build_stock_record(spec, mh, parts, 'SGARAGE')
+                key = _fresh32('sgarage/record/%08x/%d' % (mh, block[0] & M32), key_taken)
+                records.append((key, {'hex': raw.hex(), 'crc': zlib.crc32(raw), 'form': 'street'}, a['plate']))
+                bits = 48
+                a['mode'] = 'stock'
+        row = _vehicle_row(block[0], gguid, item, SPOT[k], SPOT[k], serial, key, bits, g['pid'], preset)
+        row.update({V_B3: first_name, V_A5: last_name})
+        rows.append(row)
         if trunk:
             rows.append(_main_row(block[1], block[0], TRUNK_ITEM[trunk], S_TRUNK))
         objects.append({'what': 'vehicle', 'add': a, 'rows': rows[first:], 'key': key, 'spot': _spot_id(g['pid'], g['ambient'], k)})
@@ -1261,7 +1303,7 @@ def _donor_raw(d, plate=None):
         raise fl.FeatureError('verify_failed')
     plate = DONOR_BYTES if plate is None else plate
     p = record_plate(raw)
-    if p is None or p[0] != 'garage' or not isinstance(plate, bytes) or len(plate) != PLATE_LEN:
+    if p is None or p[0] != d.get('form', 'garage') or not isinstance(plate, bytes) or len(plate) != PLATE_LEN:
         raise fl.FeatureError('verify_failed')
     raw = raw[:p[1]] + plate + raw[p[1] + PLATE_LEN:]
     return raw, zlib.crc32(raw) & M32
@@ -1563,6 +1605,9 @@ def read(b):
         for r in v['vehicles']:
             par = v['by_guid'].get(r['parent_guid'])
             mh = next((m['hash'] for m in MODELS.values() if m['item'] == r['item']), None)
+            registration = model_label(mh) if mh is not None else fl.hexid(r['item'])
+            mh = _registered_model(r, v)
+            owner = r['cols'][V_OWNER] & M32
             owned_models.add(mh)
             where = 'garage' if par is not None and par['slot'] == S_GARAGE else \
                 'exclusive' if par is v['exclusive'] else 'impound' if r['cols'][V_IMPOUND] else 'storage'
@@ -1581,7 +1626,8 @@ def read(b):
                 spot_id = _spot_id(pid, (pid, False) not in main_garage and (pid, True) in main_garage, SPOT_INDEX[r['cols'][V_PARK] & M32])
             up = ups.get(r['guid'])
             vehicles.append({'model': fl.hexid(mh) if mh is not None else None, 'item': fl.hexid(r['item']),
-                             'label': model_label(mh) if mh is not None else fl.hexid(r['item']), 'where': where,
+                             'label': model_label(mh) if mh is not None else fl.hexid(r['item']), 'where': where, 'registration': registration,
+                             'owner': {J('player_lucia'): 'Lucia', J('player_jason'): 'Jason', 0: 'Unassigned'}.get(owner, fl.hexid(owner)),
                              'property': fl.hexid(r['cols'][V_PROP]) if r['cols'][V_PROP] else None,
                              'spot': SPOT_INDEX.get(r['cols'][V_PARK] & M32), 'spotId': spot_id, 'record': bool(r['cols'][V_KEY]),
                              'key': (cars.get(r['guid']) or {}).get('key'), 'plate': (cars.get(r['guid']) or {}).get('plate'),

@@ -35,7 +35,7 @@ elif os.name == 'nt':
     GT_DIR = Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
 else:
     GT_DIR = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'garlic-transfer'
-VERSION = '1.38.1'
+VERSION = '1.38.2'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -2100,7 +2100,7 @@ def job_patch_many(items):
     stage('ready_to_upload', slotFile=None, slotIndex=None, slotCount=None)
 
 
-def job_patch(slot_file, edits):
+def job_patch(slot_file, edits, manual_retry=False):
     """edits: what savedit.apply takes (money, ammo, stats, guns, items, consumables, outfits, garage, completion, world, raw), always applied
     to the original slot. An Autosave whose memory.dat would pass savedit.AUTOSAVE_MAX is refused (save_autosave_too_big),
     whatever the edits are."""
@@ -2141,7 +2141,7 @@ def job_patch(slot_file, edits):
         shutil.rmtree(mod)
     shutil.copytree(slot['dir'], mod)
     (mod / slot['inner']).write_bytes(data)
-    encrypt_and_import(sess, slot, mod)
+    encrypt_and_import(sess, slot, mod, manual_retry=manual_retry)
     changes = summarize(plog)
     for suffix, kept in zip(SAVED_EDITS, (edits, changes)):
         (sess / 'mod' / (slot['file'] + suffix)).write_text(json.dumps(kept), 'utf-8')
@@ -2269,7 +2269,7 @@ def local_result(slot):
     return output if output.exists() else Path(slot['dir']) / slot['inner']
 
 
-def encrypt_and_import(sess, slot, mod):
+def encrypt_and_import(sess, slot, mod, manual_retry=False):
     cache = slotreuse.scope(console_dir(), STATE['user']['id'], STATE['title'], slot['file'])
     try:
         saved = slotreuse.cached_image(cache, mod, slot['account'])
@@ -2292,15 +2292,35 @@ def encrypt_and_import(sess, slot, mod):
     enc = sess / 'enc'; enc.mkdir(exist_ok=True)
     with LOCK:
         SERVICE_SLOTS[slot['file']] = {'operation': 'encrypt', 'status': 'pending'}
+    # Resume an accepted job only for the same input, service and sign-in.
+    receipt = enc / (slot['file'] + '.job.json')
+    identity = [slotreuse.tree_hash(mod), slot['account'], G.server, hashlib.sha256((G.key or '').encode()).hexdigest()]
+    try:
+        previous = json.loads(receipt.read_text('utf-8'))
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    jid = previous.get('job') if isinstance(previous, dict) and previous.get('input') == identity else None
+    if not isinstance(jid, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', jid):
+        jid = None
+
+    def accepted(job_id):
+        write_private(receipt, json.dumps({'input': identity, 'job': job_id}))
+        remember_service_job(slot['file'], job_id)
+
     with service_slot(slot['file']) as report:
-        out = G.encrypt(str(z), slot['account'], str(enc / slot['file']), on_status=report,
-                        on_job=lambda jid: remember_service_job(slot['file'], jid))
+        try:
+            out = G.encrypt(str(z), slot['account'], str(enc / slot['file']), on_status=report,
+                            on_job=accepted, job_id=jid, manual_retry=manual_retry)
+        except garlic.SaveJobEnded:
+            receipt.unlink(missing_ok=True)
+            raise
     stage('importing')
     run_tool(['poc.dt_local_saves', 'import', str(sess / 'lib'), str(STATE['entryId']), slot['file'], out])
     try:
         slotreuse.remember_pair(cache, Path(out), mod, slot['account'])
     except (OSError, ValueError):
         log('Could not cache the packaged slot.')
+    receipt.unlink(missing_ok=True)
     return Path(out)
 
 
@@ -4000,7 +4020,15 @@ class H(BaseHTTPRequestHandler):
             if path == '/api/patch':                   # every edit for one save in one request
                 slot = body['slot']
                 edits = patch_edits(body)
-                return self._send(200, {'job': start_job('patch', lambda: job_patch(slot, edits))})
+                retry_of = body.get('retryOf')
+                with LOCK:
+                    if retry_of is not None and not (
+                            type(retry_of) is int and retry_of == JOB['id'] and JOB['kind'] == 'patch'
+                            and JOB['status'] == 'error' and (JOB['error'] or {}).get('code') == 'garlic_rate_limited'
+                            and SERVICE_SLOTS.get(slot, {}).get('status') == 'rate_limited'):
+                        raise Fail('selection_changed')
+                    job = start_job('patch', lambda: job_patch(slot, edits, manual_retry=retry_of is not None))
+                return self._send(200, {'job': job})
             if path == '/api/patch-many':              # several saves in one job (issue #27): {"items": [{"slot": ..., edits}, ...]}
                 items = body.get('items') if isinstance(body, dict) else None
                 if not isinstance(items, list) or not items or len(items) > 32 or not all(isinstance(i, dict) and i.get('slot') for i in items):
