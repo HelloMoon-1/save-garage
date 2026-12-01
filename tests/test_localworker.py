@@ -506,7 +506,8 @@ class Check(unittest.TestCase):
         helper = Helper(self, lambda peer: (peer.send(dict(HELLO, protocol='other')), peer.wait_for_close()))
         self.assertEqual(localworker.check('127.0.0.1', closed_port(), helper.job_port, timeout=0.5),
                          {'ok': False, 'jobs': False, 'keys': False, 'error': localworker.NOT_HELPER})
-        got = localworker.check('127.0.0.1', helper.key_port, closed_port(), timeout=0.5)
+        # Windows can spend a second on the loopback SYN before reporting refusal.
+        got = localworker.check('127.0.0.1', helper.key_port, closed_port(), timeout=3)
         self.assertEqual((got['ok'], got['jobs'], got['keys']), (False, False, True))
         self.assertIn('connection refused', got['error'])
 

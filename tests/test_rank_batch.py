@@ -106,7 +106,7 @@ class BatchDecrypt(unittest.TestCase):
                         self.assertEqual((slots, skipped), (names, []))
                     else:
                         self.assertEqual(slots, names[:1])
-                        self.assertEqual(skipped, [{'file': names[1], 'subtitle': '', 'why': 'damaged'}])
+                        self.assertEqual(skipped, [{'file': names[1], 'subtitle': '', 'why': 'damaged', 'savedAt': None}])
                         self.assertEqual(app.SERVICE_SLOTS[names[1]]['status'], 'failed')
                 self.assertEqual(requests, [files] + [files[1:]] * (1 if retry_succeeds else 2))
                 self.assertTrue(garlic.valid_decrypted_slot(sess / 'dec' / names[0], names[0]))

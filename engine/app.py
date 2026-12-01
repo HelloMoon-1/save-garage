@@ -395,7 +395,8 @@ def account_registry(sess, user_id):
     deleted from the PS5 can't be downloaded again, but any later download, even one that found no GTA VI save, reads
     them. None when no download has them."""
     name = Path('lib', 'Transfer-Metadata', 'user-registry.json')
-    others = sorted((console_dir() / 'sessions').glob('*/' + name.as_posix()), reverse=True)
+    roots = dict.fromkeys((session_dir(), console_dir() / 'sessions'))
+    others = sorted((p for root in roots for p in root.glob('*/' + name.as_posix())), key=lambda p: p.parents[2].name, reverse=True)
     for path in [Path(sess) / name] + others:
         try:
             if json.loads(path.read_text('utf-8')).get(str(user_id).lower()):
@@ -905,7 +906,7 @@ def decrypt_slots(sess, images, owner=None, title=None):
         dest = sess / 'dec' / image.name
         try:
             cache = slotreuse.scope(console_dir(), owner, title, image.name) if owner and title else None
-            if cache and slotreuse.cached_dec(cache, image, dest):
+            if garlic.valid_decrypted_slot(dest, image.name) or (cache and slotreuse.cached_dec(cache, image, dest)):
                 if not garlic.valid_decrypted_slot(dest, image.name):
                     raise ValueError('invalid cached slot')
                 slots.append(read_slot(image.name, dest))
@@ -1229,7 +1230,7 @@ def read_slot(name, top, standalone=False):
         ammo = savedit.ammo(savedit.section(data, money.SEC_INV))
     except Exception:
         ammo = []
-    return {'file': name, 'inner': inner, 'savedAt': saved_at, 'subtitle': sfo.get('SUBTITLE', ''), 'revision': sfo.get('SAVEDATA_REVISION', b'').hex() if isinstance(sfo.get('SAVEDATA_REVISION'), bytes) else '',
+    return {'file': name, 'inner': inner, 'storySavedAt': savetimes.iso(saved_at), 'subtitle': sfo.get('SUBTITLE', ''), 'revision': sfo.get('SAVEDATA_REVISION', b'').hex() if isinstance(sfo.get('SAVEDATA_REVISION'), bytes) else '',
             'dir': str(top), 'account': sfo['_account'], 'items': info['items'], 'ledger': info['ledger'], 'ammo': ammo,
             'size': len(data), 'sizeLimit': savedit.AUTOSAVE_MAX if name == savedit.AUTOSAVE_FILE else None,
             'savedAt': savetimes.from_params(sfo.get('PARAMS')), 'modified': False, 'changes': [], 'applied': None}
@@ -1595,11 +1596,9 @@ def _pending_decrypt():
         local_edit = bool(STATE.get('localEdit'))
     if not console or local_edit:
         return None
-    sess_root = DATA / 'consoles' / console['hostId'] / 'sessions'
-    if not sess_root.is_dir():
-        return None
+    roots = dict.fromkeys(base / console['hostId'] / 'sessions' for base in (saves_console_root(), DATA / 'consoles'))
     active_snap = source_snapshot(Path(active)) if active else None
-    sessions = sorted(p for p in sess_root.glob('*') if p.is_dir() and re.fullmatch(r'[0-9]{8}-[0-9]{6}', p.name))
+    sessions = sorted((p for root in roots for p in root.glob('*') if p.is_dir() and re.fullmatch(r'[0-9]{8}-[0-9]{6}', p.name)), key=lambda p: p.name)
     for sess in reversed(sessions):
         try:
             made = time.mktime(time.strptime(sess.name, '%Y%m%d-%H%M%S'))

@@ -228,7 +228,7 @@ class Relay(unittest.TestCase):
         lines = []
         derived = []
 
-        def derive(c, s, on_request=None, on_status=None, wanted=None):
+        def derive(c, s, on_request=None, on_status=None, wanted=None, on_job=None):
             derived.append(1)
             on_request(); on_status(0, 'queued', None)
             while wanted():                                     # no worker free: waits as long as the asker does

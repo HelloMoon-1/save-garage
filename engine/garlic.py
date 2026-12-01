@@ -444,7 +444,7 @@ class Garlic:
             r = subprocess.run(cmd, input=''.join(c + '\n' for c in conf).encode('utf-8'), capture_output=True, timeout=timeout,
                                creationflags=NOWIN)
         except subprocess.TimeoutExpired:
-            raise TemporaryServiceError("connection timed out") from None
+            raise NetworkError("connection timed out") from None
         if r.returncode != 0:
             err = r.stderr.decode('utf-8', 'replace').strip()
             raise NetworkError('network: ' + (err.replace(k, '<worker key>') if k else err)[:200])
@@ -532,13 +532,14 @@ class Garlic:
         while deadline is None or time.time() < deadline:
             try:
                 j = self._json([self.server + '/api/v1/jobs/' + job_id], timeout=60)
-            except (Unavailable, NetworkError) as e:    # the job may still be running: asked again, as _submit asks
+            except (Unavailable, TemporaryServiceError) as e:    # the job may still be running: asked again, as _submit asks
                 down += 1
                 if down == DOWN_TRIES:
                     given_up()
                     raise
-                if on_status and isinstance(e, NetworkError):
-                    on_status('no answer from GarlicSaves, asking again')
+                if on_status and last != 'reconnecting':
+                    on_status('reconnecting')
+                last = 'reconnecting'
                 time.sleep(3 * down)
                 continue
             down = 0
@@ -596,7 +597,7 @@ class Garlic:
                 try:
                     self._fetch_result(job_id, partial)
                     break
-                except (Unavailable, NetworkError):
+                except (Unavailable, TemporaryServiceError):
                     if attempt == DOWN_TRIES:
                         raise
                     time.sleep(3 * attempt)
@@ -859,12 +860,17 @@ class Garlic:
             if on_status:
                 on_status(n, status, retry_after)
 
+        def cancelled():
+            return stop.is_set() or time.monotonic() >= deadline or (wanted is not None and not wanted())
+
         def check(args):
             # a check doesn't outlast the derivation by much: curl's limit is the time left plus a little (at most 20 s)
             return self._json(args, timeout=min(30, max(11, deadline - time.monotonic() + 10)))
 
         def one(n):
             try:
+                if cancelled():
+                    return
                 j = self._json(['-X', 'POST', self.server + '/api/v1/jobs', '-F', 'operation=ppr_derive',
                                 '-F', 'client_value=' + client_hex, '-F', 'server_value=' + server_hex], timeout=40)
                 jid = j['job_id']
@@ -872,11 +878,13 @@ class Garlic:
                     on_job(n, jid)
                 tell(n, j.get('status') if j.get('status') in self.STATUSES else 'queued')
                 while not stop.wait(self.POLL):
+                    if cancelled():
+                        return
                     try:
                         s = check([self.server + '/api/v1/jobs/' + jid]).get('status')
                         if s == 'done':
                             tell(n, s)
-                            if stop.is_set():   # the derivation has ended meanwhile: nobody takes these keys
+                            if cancelled():     # the derivation has ended meanwhile: nobody takes these keys
                                 return
                             r = check([self.server + '/api/v1/jobs/%s/result' % jid])
                             out = bytes.fromhex(r['key1'] + r['key2'] + r['nonce1'] + r['nonce2'])

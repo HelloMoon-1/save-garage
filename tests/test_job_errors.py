@@ -123,7 +123,7 @@ class Outage(unittest.TestCase):
         notes = []
         self.answers(*[SILENT] * (garlic.DOWN_TRIES - 1) + [(200, b'{"status": "done"}')])
         self.assertEqual(self.g._wait('j1', on_status=notes.append)['status'], 'done')
-        self.assertEqual(notes, ['no answer from GarlicSaves, asking again'] * (garlic.DOWN_TRIES - 1) + ['done'])
+        self.assertEqual(notes, ['reconnecting', 'done'])
         self.answers(SILENT, DOWN, SILENT, (200, b'{"status": "done"}'))    # a 5xx and no answer count together
         self.assertEqual(self.g._wait('j1')['status'], 'done')
         curl = self.answers(SILENT)

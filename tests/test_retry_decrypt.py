@@ -117,18 +117,18 @@ class RetryDecryptTest(unittest.TestCase):
             (aborted / 'lib').mkdir(parents=True)
 
             decrypted_paths = []
-            def fake_decrypt(img_path, out_dir, on_status=None):
-                p = Path(img_path)
-                decrypted_paths.append(p)
-                dest = Path(out_dir) / p.name
-                write_decrypted_slot(dest, p.name, jsav)
-                return str(dest)
+            def fake_decrypt(images, out_dir, report, remember, job_id=None):
+                for p in images:
+                    decrypted_paths.append(p)
+                    dest = Path(out_dir) / p.name
+                    write_decrypted_slot(dest, p.name, jsav)
+                return []
 
             state = {'console': CONSOLE, 'paired': True, 'session': None, 'slots': [], 'skipped': [], 'users': [],
                      'readyToUpload': False, 'user': None, 'entryId': None, 'title': None, 'localEdit': False}
             with patch.object(app, 'DATA', root), patch.dict(app.STATE, state), \
                     patch.object(app.G, 'reachable', return_value=True), \
-                    patch.object(app.G, 'decrypt', side_effect=fake_decrypt):
+                    patch.object(app.G, 'decrypt_batch', side_effect=fake_decrypt):
                 code, ans = request('GET', '/api/pending-decrypt')
                 self.assertEqual(code, 200)
                 self.assertEqual(ans['pending'], {
@@ -177,18 +177,18 @@ class RetryDecryptTest(unittest.TestCase):
             write_decrypted_slot(sess / 'dec' / 'sdimg_SAVEDATASARC0001', 'sdimg_SAVEDATASARC0001', jsav, 'Slot 1')
 
             called = []
-            def fake_decrypt(img_path, out_dir, on_status=None):
-                p = Path(img_path)
-                called.append(p.name)
-                dest = Path(out_dir) / p.name
-                write_decrypted_slot(dest, p.name, jsav, 'Slot 2')
-                return str(dest)
+            def fake_decrypt(images, out_dir, report, remember, job_id=None):
+                for p in images:
+                    called.append(p.name)
+                    dest = Path(out_dir) / p.name
+                    write_decrypted_slot(dest, p.name, jsav, 'Slot 2')
+                return []
 
             state = {'console': CONSOLE, 'paired': True, 'session': None, 'slots': [], 'skipped': [], 'users': [],
                      'readyToUpload': False, 'user': None, 'entryId': None, 'title': None, 'localEdit': False}
             with patch.object(app, 'DATA', root), patch.dict(app.STATE, state), \
                     patch.object(app.G, 'reachable', return_value=True), \
-                    patch.object(app.G, 'decrypt', side_effect=fake_decrypt):
+                    patch.object(app.G, 'decrypt_batch', side_effect=fake_decrypt):
                 _, ans = request('GET', '/api/pending-decrypt')
                 self.assertEqual(ans['pending']['decryptedCount'], 1)
                 self.assertEqual(ans['pending']['slotCount'], 2)
