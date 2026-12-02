@@ -35,7 +35,7 @@ elif os.name == 'nt':
     GT_DIR = Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
 else:
     GT_DIR = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'garlic-transfer'
-VERSION = '1.42.5'
+VERSION = '1.42.6'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -304,7 +304,7 @@ def relay():
 
 
 def vendor_env(extra=None):
-    e = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+    e = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1', DT_ORACLE_REPLY_WAIT=str(KEY_WAIT))
     e.pop(garlic.DEV_KEY_ENV, None)             # the tools get their keys from the relay, never a worker key
     e.update(extra or {})
     return e
@@ -1883,10 +1883,9 @@ def restore_session(selected_session=None, resume=False):
     return True
 
 
-# The transfer code waits 30 s for each set of keys from the relay (derive_with_oracle in vendor/poc/dt_ppr_client.py),
-# so a derivation that hasn't answered by then has failed it. How long the PS5 itself waits in that handshake isn't
-# known, so these waits stay as they are.
-KEY_WAIT = 30
+# Let the local socket receive a reply throughout GarlicSaves' derivation window,
+# including a short allowance for scheduling and delivery on loopback.
+KEY_WAIT = garlic.Garlic.DERIVE_LIMIT + 3
 KEY_RETRY_WAIT = 5                      # seconds before the one automatic second try when the key service was too slow
 # ... and when GarlicSaves rate limited a key request: until its Retry-After is over (60 s when it gave none), at most 75 s
 KEY_LIMIT_WAIT, KEY_LIMIT_MAX = garlic.RATE_WINDOW, 75

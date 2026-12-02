@@ -20,6 +20,21 @@ import app
 from poc import dt_source
 
 
+class KeyReplyWindow(unittest.TestCase):
+    def test_sendback_socket_outlasts_service_deadline(self):
+        with patch.dict(os.environ, app.vendor_env()), patch('poc.dt_ppr_client.socket.create_connection') as connect:
+            sock = connect.return_value.__enter__.return_value
+            def delayed_reply(size):
+                if sock.settimeout.call_args.args[0] <= app.garlic.Garlic.DERIVE_LIMIT:
+                    raise TimeoutError('socket closed before the service deadline')
+                return bytes(range(40))
+            sock.recv.side_effect = delayed_reply
+            parts = dt_source.derive_session(None, '127.0.0.1', 12345, bytes(16), bytes(16))
+            self.assertEqual(b''.join(parts), bytes(range(40)))
+            connect.assert_called_once_with(('127.0.0.1', 12345), timeout=5)
+            sock.settimeout.assert_called_once_with(app.KEY_WAIT)
+
+
 class LocalIPv6Tests(unittest.TestCase):
     def setUp(self):
         self.sock = Mock()

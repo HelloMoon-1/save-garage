@@ -518,13 +518,13 @@ and while a rate limit is known (its Retry-After, else 60 s) none does.
 A set of transfer keys is one `ppr_derive` job, and at most one more: GarlicSaves gives queued jobs to its workers oldest
 first and can't call one off, so a second request goes out only when the first has been on a worker for 7 s or ended
 without keys (3 s later), never after 20 s, and never while the first is still queued. Its status is checked once a second,
-and asking stops when the transfer code stops waiting (after 30 s), at most 42 s on. When two derivations in a row gave no
+and asking stops when the transfer code stops waiting (after 45 s in the desktop transfer tools), with at most 42 s spent deriving. When two derivations in a row gave no
 keys in time, the relay asks GarlicSaves nothing for 120 s and holds the PS5's next tries unsent. A decrypt, encrypt or
 re-sign job's status is checked every 1.5 s for its first 30 s, every 3 s until 2 minutes, then every 5 s.
 
 Otherwise a timeout gets its code from when it came and from what GarlicSaves' key service did: `power_timeout` while
 the power prompt was up (stage `need_power`), `key_timeout` when a transfer-key derivation didn't give the transfer code
-its keys within its 30 s wait (it gave up, was still waiting or answered later), and `console_timeout` otherwise, for a
+its keys within its local reply window (it gave up, was still waiting or answered later), and `console_timeout` otherwise, for a
 PS5 that didn't answer.
 
 Before the power prompt, with nothing downloaded yet, the download starts once more by itself: 5 s after a
