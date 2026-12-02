@@ -22,16 +22,20 @@ WHAT IT CHANGES (Lucia's inventory 0 in section d3f59a5e holds every vehicle and
   Adding a car to a garage spot (add):
   * the vehicles list (list 2, 19 columns): one row under the garage_0N row, at slotid_vehicle_<k>: ItemIds
     vehiclespec_<model>_base_spec_item, Quantities 1, not equipped, impound lot 0, ParkingSpots = SlotIds,
-    SerialNumbers a new value no row or tracked vehicle has, SaveKeys the record id (0 without a record),
-    VehicleBitSets 32 with a record (the game's value for a parked car) or 0 without one (a car never spawned), Owners 0,
-    Properties the property, RepairCosts 0, OriginalPresets 0, $0x953769aa true, LastRadioStations 0; Items
-    (row << 4) | 2; signed and unsigned columns as the game writes them;
-  * its trunk under it (vehicle_trunk_storage_<n> at slotid_trunk, GUID g+1, not equipped) when every game-written row
-    of the model has that size (garagedata.MODELS trunk);
-  * the record (Vehicles section 7e56d644): a donor record of the same model from garagedata.DONORS, written as
-    {id, version 1, crc = zlib CRC-32 of the bytes, bytes}, with the plate the add names ("plate") or else Save
-    Garage's own, "SAV  GAR" (see PLATES below), or none: SaveKey 0, as the game writes an edition car it hasn't
-    delivered yet (it builds the record when the car first spawns);
+    SerialNumbers the stock configuration hash (when unused in the save) or a fresh value no row or tracked vehicle has,
+    SaveKeys the record id (0 without a record), VehicleBitSets 48 with a record (0x30, parked and registered) or 0
+    without one, Owners 0, Properties the property, RepairCosts 0, OriginalPresets the build's preset or 0,
+    $0x953769aa true, LastRadioStations 0; Items (row << 4) | 2; signed and unsigned columns as the game writes them;
+  * its child rows under it (main list): registration (item 0x1b0f3a0e at slotid_registration, equipped) for motorised
+    road vehicles so the car spawns registered instead of red/WANTED; the five base wear rows (bodywork, engine,
+    interior, wheels, tires at slotid_vmod_<model>_base_wear_<kind>, not equipped) for four-wheeled civilian road
+    vehicles; and its trunk (vehicle_trunk_storage_<n> at slotid_trunk, not equipped) when every game-written row of
+    the model has that size (garagedata.MODELS trunk);
+  * the record (Vehicles section 7e56d644): a complete garage-form vehicle record built from garagestock.STOCK (native
+    stock part lists from the SaveRift catalog, or shared community builds) or a donor record of the same model from
+    garagedata.DONORS, written as {id, version 1, crc = zlib CRC-32 of the bytes, bytes}, with the plate the add names
+    ("plate") or else Save Garage's own, "SAV  GAR" (see PLATES below), or none: SaveKey 0 when no build exists or
+    none is asked for;
   * stats: ownednow.<model>_base_spec true (every owned model reads true in game-written saves; nothing is bought, so
     the purchase counters stay); the compendium lists the model when it doesn't yet (vehicles_compendium.py, with its
     page counters), and the 100% figure is worked out again.
@@ -50,6 +54,18 @@ WHAT IT CHANGES (Lucia's inventory 0 in section d3f59a5e holds every vehicle and
   parked while its street record held the placeholder keeps the placeholder in the garage form (the '80 Impaler,
   A5-A6): the save holds no plate for those, so they are left alone. Edition cars, impounded cars and the story cars of
   a safehouse's parking are left alone too. The plate goes in as the game lays its plates out (PLATES below).
+  Removing a car (remove) is the exact inverse of adding one: only that car's own rows go -- its vehicle row and, under
+  it, the parts the game (or an add) put there, its whole subtree -- together with its vehicle record. The main and
+  vehicle lists lose exactly those rows; the Items array and ParentGuids are re-numbered and a ParentGuids entry no row
+  points to any more is dropped (the garage the car stood in, once it is empty, the car's own row once its trunk is
+  gone); every value that stays keeps the exact bytes the game wrote. Nothing else -- no stat, no compendium entry, no
+  unlock, no ledger line -- is touched: the model stays "owned" and the 100% count unchanged even when its last car
+  goes, so removing a car never lowers completion, and adding a car then removing it returns the inventory and the
+  records to the original bytes (the stats and compendium the add touched stay as it left them). A car named by a
+  record id it doesn't have, or a spot that holds no car, is a clean no-op.
+  Replacing a car (replace) takes it out and adds a chosen model in the freed spot: the removal above, then the ordinary
+  add path (the model's own record, trunk, plate, the spot now free, every add check), so one car leaves and one car of
+  the model asked arrives in its place.
 
 PLATES (how the game lays one out, and what a plate written here may be)
   The game draws each of a plate's 8 positions in its own place, and the state emblem in the middle of a Leonida plate
@@ -87,7 +103,10 @@ CHECKED BEFORE AND AFTER (refused with FeatureError, nothing written)
     4,095 less the 300 kept free. vehicle_limit: more than 40 vehicles (the phone lists 40). no_free_spot, spot_taken, bad_spot,
     not_owned: the spot asked for. experimental_only: a story safehouse, story property, impound lot, unavailable
     garage or ambient spot without "experimental": true. unknown_model, unknown_property, no_edition_car, no_donor,
-    bad_request. not_supported_yet: upgrades (engine, transmission, turbo, nitrous ...) and trunk sizes other than the
+    bad_request. model_not_garageable: a per-car add of a non-edition "garage_unseen" model (aircraft, boat, train,
+    military, emergency, industrial, off-road -- the game gives no story-mode way to own one, so it can't build the
+    car's component subtree and the car spawns with no tyres and unregistered) without "experimental": true; the curated
+    SPECIAL_VEHICLES keep their own opt-in path. not_supported_yet: upgrades (engine, transmission, turbo, nitrous ...) and trunk sizes other than the
     model's own. Plates (PLATES above): plate_characters, a character other than A-Z, 0-9 and the spaces between the
     halves (lower case too); plate_too_long, more than 3 characters on a side of the emblem (or more than 6 without a
     space); bad_plate, any other plate that doesn't fit the layout: not a string, nothing left of the emblem, a space at
@@ -95,7 +114,12 @@ CHECKED BEFORE AND AFTER (refused with FeatureError, nothing written)
     read_only: a plate edit of a car whose plate the save doesn't hold as above. stale_item: a plate edit whose car or
     old plate isn't in this save. guid_overflow: no room for new GUIDs under the save's own prefix. autosave_too_big:
     with "autosave": true, the result would pass savedit.AUTOSAVE_MAX (2,080,000 bytes), the limit app.py holds every
-    Autosave edit to by its slot. verify_failed: the result isn't the old save plus exactly the planned rows and values.
+    Autosave edit to by its slot. verify_failed: the result isn't the old save plus exactly the planned rows and values,
+    or, for a removal, the old save less exactly the removed car's rows and record. record_shared: a car named for
+    removal whose record another vehicle row uses too (the simple case add makes is one car, one record).
+    remove_unsupported: a car whose parts reach outside the main and vehicle lists (a part in the weapon, wardrobe or
+    character list), which no game-written save has -- removed rather than risk touching those, nothing is written.
+    bad_spot (replace): the named car isn't standing in a garage spot, so there is no freed spot to fill.
 
 NOT SUPPORTED YET (not_supported_yet)
   Engine stages and other upgrades: turbo, transmission and nitrous have the same item id and record word across every
@@ -133,6 +157,7 @@ from collections import Counter
 import featurelib as fl
 import garagedata as gd
 import garagephone
+import garagestock as gs
 import money
 import savedit
 
@@ -170,6 +195,19 @@ SPOT_INDEX = {h: k for k, h in enumerate(SPOT)}
 SPOT_ORDER = {(1, False): (0,), (2, False): (1, 0), (3, False): (0, 1, 2), (1, True): (0,), (2, True): (0, 1), (3, True): (0, 1, 2)}
 TRUNK_ITEM = {n: J('vehicle_trunk_storage_%d' % n) for n in (2, 4, 6)}
 PARKED_BITS = 32                                         # VehicleBitSets of a parked car with a record (33 of 60 game rows)
+REGISTERED_BITS = 48                                     # VehicleBitSets (32 | 16) of a newly added parked car with a record
+REGISTRATION_ITEM = 0x1b0f3a0e                           # item held in slotid_registration (eq=True) on owned road vehicles
+WEAR_ROWS = (                                            # base wear items held under four-wheeled owned road vehicles (eq=False)
+    ('bodywork', 0x7521f812),
+    ('engine', 0xf976a238),
+    ('interior', 0xd43ad209),
+    ('wheels', 0x9b13bceb),
+    ('tires', 0x7e417c7c),
+)
+NO_REG_CLASSES = frozenset({'Aircraft', 'Watercraft', 'Trains', 'Trailers'})
+WEAR_CLASSES = frozenset({'Coupes', 'Muscle Cars', 'Pickups', 'SUVs', 'Sedans', 'Sports', 'Supercars', 'Vans', 'Off-Road Vehicles'})
+OMITTED_PARTS = frozenset({0x41c9fac3, 0xbcd8a25f})      # non-spawnable marker hashes excluded from built stock records
+DEFAULT_FOOTER = 2                                       # fallback terminator footer when a save has no existing vehicle record
 MAX_VEHICLES = 40
 # The Items budget, as guns.py and items.py keep it: up to money.ITEM_MAX (the most the game is known to have written for
 # one character) where money.py has it, else money.py's ITEM_LIMIT less the ITEM_RESERVE always left free. Past
@@ -190,14 +228,52 @@ UPGRADE_KEYS = {'upgrades', 'upgrade', 'engine', 'transmission', 'turbo', 'nitro
                 'armour', 'armor', 'stage', 'mods', 'kers'}
 UPGRADE_KEYS_TOP = UPGRADE_KEYS - {'upgrades'}
 # Upgrades whose inventory item and record word are identical across every vehicle class (cars, SUVs, pickups, coupes,
-# sports, supercars, bikes) in the game-written saves and garagedata.DONORS. Not tested on a PS5 yet.
+# sports, supercars, bikes) in the game-written saves and garagedata.DONORS. Confirmed on a PS5.
 UPGRADES = {
-    'turbo': {'label': 'Turbo', 'slot': 'induction', 'item': 0xd543d54b, 'word': 0x03b0dbd7},
-    'transmission': {'label': 'Transmission', 'slot': 'transmission', 'item': 0xd82793df, 'word': 0x20d4dd0a},
-    'nitrous': {'label': 'Nitrous', 'slot': 'boost', 'item': J('vehiclemod_nitrous_boost_basic'),
+    'turbo': {'label': 'Turbo', 'slot': 'induction', 'category': 'Performance',
+              'detail': 'Forced induction for stronger acceleration',
+              'item': 0xd543d54b, 'word': 0x03b0dbd7},
+    'transmission': {'label': 'Transmission', 'slot': 'transmission', 'category': 'Performance',
+                     'detail': 'Upgraded gearbox for quicker shifts',
+                     'item': 0xd82793df, 'word': 0x20d4dd0a},
+    'nitrous': {'label': 'Nitrous', 'slot': 'boost', 'category': 'Performance',
+                'detail': 'Nitrous oxide boost system',
+                'item': J('vehiclemod_nitrous_boost_basic'),
                 'word': J('nitrous_boost_basic')},
 }
 UPGRADE_ORDER = ('turbo', 'transmission', 'nitrous')
+# Known GTA VI mod-shop slot suffixes (slotid_vmod_<model>_base_<slot>) surfaced read-only in the Customize panel
+# when a parked car already holds a child row for them in inventory 0. Excludes trunk, registration, and UPGRADES.
+INSTALLED_PART_SLOTS = (
+    ('engine', 'Engine'),
+    ('brakediscs', 'Brake discs'),
+    ('exhaust', 'Exhaust'),
+    ('intakes', 'Intakes'),
+    ('body_kit', 'Body kit'),
+    ('bumper_f', 'Front bumper'),
+    ('bumper_r', 'Rear bumper'),
+    ('bonnet', 'Hood'),
+    ('bonnet_catches', 'Hood catches'),
+    ('splitter', 'Splitter'),
+    ('spoiler', 'Spoiler'),
+    ('roof', 'Roof'),
+    ('roof_attachments', 'Roof rack'),
+    ('aerials', 'Aerial'),
+    ('truckbed_accessories', 'Truck bed'),
+    ('livery', 'Livery'),
+    ('manufacturer_window_tints', 'Window tint'),
+    ('light_tint_front', 'Headlight tint'),
+    ('rims', 'Rims'),
+    ('wheel_rim_size', 'Wheel size'),
+    ('tyre_presets', 'Tyres'),
+    ('tyres_sidewall_sticker', 'Tyre lettering'),
+    ('seats', 'Seats'),
+    ('steering', 'Steering wheel'),
+    ('interior_shifter_head', 'Shifter'),
+    ('plaques', 'Interior plaque'),
+    ('paynspray_paint', 'Custom paint'),
+    ('manufacturer_paint', 'Factory paint'),
+)
 _HEX = re.compile(r'(?:0x)?([0-9a-fA-F]{8})')
 _SPOT = re.compile(r'(?:0x)?([0-9a-fA-F]{8})(?::(ambient))?(?::([0-9]))?')
 
@@ -206,8 +282,8 @@ MODELS = {m[1]: dict(zip(('name', 'hash', 'item', 'label', 'class', 'gameClass',
 EDITIONS = {J(name): dict(e, model=name) for name, e in gd.EDITION_CARS.items()}
 PROPERTIES = {p[0]: dict(zip(('id', 'kind', 'name', 'label', 'storage', 'containers', 'layout', 'section', 'state', 'counted',
                               'sold', 'storyGiven'), p)) for p in gd.PROPERTIES}
-UPGRADES_NOTE = ('Turbo, transmission and nitrous can be tried on parked garage cars (experimental, not tested on a PS5 '
-                 'yet). Engine stages and other upgrades vary by vehicle or aren\'t mapped yet.')
+UPGRADES_NOTE = ('Turbo, transmission and nitrous work on parked garage cars — confirmed on a PS5. Engine stages and '
+                 'other upgrades vary by vehicle or aren\'t mapped yet.')
 # a record's plate: its tag-7 TLV, 8 bytes laid out as the game lays its plates out (PLATES in the module notes): a half
 # of up to PLATE_HALF characters, the PLATE_GAP positions the state emblem covers, the other half; a half shorter than 3
 # padded with spaces at its end. The characters the game's plates use; its placeholder plate, which it ends with a NUL
@@ -587,12 +663,15 @@ def plate_halves(text):
     if not m:
         raise fl.FeatureError('bad_plate')            # empty, a space at the start or the end, or a third group
     left, right = m.group(1), m.group(2)
-    if right is None:
-        if len(left) > 2 * PLATE_HALF:
-            raise fl.FeatureError('plate_too_long')
-        left, right = left[:PLATE_HALF], left[PLATE_HALF:]
+    if right is None:                                 # no space: fill the RIGHT half (GTA VI drops a plate whose
+        if len(left) > 2 * PLATE_HALF:                # last position is blank, reverting to the car's registered plate),
+            raise fl.FeatureError('plate_too_long')   # so the last up-to-3 characters go right of the emblem, not left
+        s = left
+        left, right = s[:-PLATE_HALF], s[-PLATE_HALF:]
     if len(left) > PLATE_HALF or len(right) > PLATE_HALF:
         raise fl.FeatureError('plate_too_long')
+    if len(right) < PLATE_HALF or not left:           # the right half must be a full 3 (last byte non-blank) or the game
+        raise fl.FeatureError('plate_right_short')     # reads it as "no plate" and keeps the registered one
     return left, right
 
 
@@ -645,7 +724,7 @@ def _plates(v, recs):
     out = {}
     for r in v['vehicles']:
         key = r['cols'][V_KEY] & M32
-        car = {'key': fl.hexid(key) if key else None, 'index': None, 'plate': None, 'why': None, 'offset': None, 'old': None}
+        car = {'key': fl.hexid(key) if key else None, 'index': None, 'plate': None, 'why': None, 'offset': None, 'old': None, 'reverts': False}
         out[r['guid']] = car
         par = v['by_guid'].get(r['parent_guid'])
         cont = v['by_guid'].get(par['parent_guid']) if par is not None and par['slot'] == S_GARAGE else None
@@ -670,6 +749,9 @@ def _plates(v, recs):
         form, car['offset'], car['old'] = p
         car['plate'] = plate_text(car['old'])
         car['why'] = 'street_record' if form != 'garage' else 'no_plate' if car['plate'] is None else None
+        # a plate the editor can change but whose last position is blank: the game reads that as "no plate" and keeps the
+        # car's registered plate (plate_halves refuses to write one now, but an older version or another editor could)
+        car['reverts'] = car['why'] is None and car['old'][PLATE_LEN - 1:PLATE_LEN] in (b' ', b'\x00')
     return out
 
 
@@ -706,6 +788,15 @@ def _write_plates(t, recs, plan):
     for (s, e), new in sorted(edits, key=lambda x: -x[0][0]):        # from the end, so the earlier spans stay valid
         t = t[:s] + new + t[e:]
     return t
+
+
+def _installed_parts(model_name, kids):
+    """Plain-English labels of other mod-shop slots already populated under a vehicle row (read-only)."""
+    if not model_name or not kids:
+        return []
+    slots = {c['slot'] for c in kids}
+    return [label for suffix, label in INSTALLED_PART_SLOTS
+            if J('slotid_vmod_%s_base_%s' % (model_name, suffix)) in slots]
 
 
 def _upgrades(v, recs, cars):
@@ -804,12 +895,32 @@ def _hexid(x, code):
     return int(m.group(1), 16)
 
 
+def _remove_ident(x):
+    """How a 'remove'/'replace' names the car to take out: a record id (its SaveKey, 8 hex or an int), or a spot id a
+    colon marks ("<property>:<spot>" or "<property>:ambient:<spot>", the id read() gives each spot, for a car that has
+    no record). Returns ('key', record id) or ('spot', (property, ambient, index)); bad_request for anything else."""
+    if isinstance(x, str) and ':' in x:
+        m = _SPOT.fullmatch(x)
+        if not m or m.group(3) is None:                 # a spot id names its index
+            raise fl.FeatureError('bad_request')
+        return 'spot', (int(m.group(1), 16), bool(m.group(2)), int(m.group(3)))
+    key = _hexid(x, 'bad_request')
+    if not key:                                         # SaveKey 0 is "no record": name such a car by its spot
+        raise fl.FeatureError('bad_request')
+    return 'key', key
+
+
+def _target_id(kind, val):
+    """A canonical string for a remove/replace target, so the same car named twice is one target."""
+    return _spot_id(*val) if kind == 'spot' else fl.hexid(val)
+
+
 def _choice(choice):
     if not isinstance(choice, dict):
         raise fl.FeatureError('bad_request')
     if set(choice) & UPGRADE_KEYS_TOP:
         raise fl.FeatureError('not_supported_yet')
-    if set(choice) - {'add', 'properties', 'plates', 'upgrades', 'experimental', 'autosave'}:
+    if set(choice) - {'add', 'properties', 'plates', 'upgrades', 'remove', 'replace', 'experimental', 'autosave'}:
         raise fl.FeatureError('bad_request')
     plates = choice.get('plates')
     plates = [] if plates is None else plates
@@ -902,6 +1013,11 @@ def _choice(choice):
             own = MODELS[mh]['trunk'] or None
         if trunk is not None and trunk != own:
             raise fl.FeatureError('not_supported_yet')  # a trunk size the game never gave the model
+        if not edition and MODELS[mh]['tag'] == 'garage_unseen' and mh not in SPECIAL_VEHICLES and not exp:
+            raise fl.FeatureError('model_not_garageable')   # aircraft/boat/train/military/emergency/...: no story-mode way to
+            # own one, so the game can't build its subtree -- it spawns incomplete (no tyres) and unregistered, and some crash
+            # save-load. Allowed only with experimental: true (as fill_plan gates the same models behind unseen=True). The
+            # curated SPECIAL_VEHICLES keep their own opt-in path (the Rhino was PS5-confirmed), as do edition cars.
         if spot is not None:
             m = _SPOT.fullmatch(spot)
             if not m:
@@ -910,8 +1026,40 @@ def _choice(choice):
             if spot[1] and not exp:
                 raise fl.FeatureError('experimental_only')
         out.append({'model': mh, 'edition': edition, 'record': record, 'spot': spot, 'plate': plate})
+    # remove: cars to take out of the save (a record id or a spot id each). replace: a car to take out and a model to
+    # put in the freed spot (the add path fills it). A car named more than once, by remove or replace, is one target.
+    remove_raw = choice.get('remove')
+    remove_raw = [] if remove_raw is None else remove_raw
+    replace_raw = choice.get('replace')
+    replace_raw = [] if replace_raw is None else replace_raw
+    if not isinstance(remove_raw, list) or not isinstance(replace_raw, list):
+        raise fl.FeatureError('bad_request')
+    remove, replace, tids = [], [], set()
+    for x in remove_raw:
+        kind, val = _remove_ident(x)
+        tid = _target_id(kind, val)
+        if tid in tids:
+            continue
+        tids.add(tid)
+        remove.append({'tid': tid, 'kind': kind, 'val': val})
+    for x in replace_raw:
+        if not isinstance(x, dict) or 'key' not in x or 'model' not in x or set(x) - {'key', 'model', 'record', 'plate'}:
+            raise fl.FeatureError('bad_request')
+        kind, val = _remove_ident(x['key'])
+        tid = _target_id(kind, val)
+        if tid in tids:
+            raise fl.FeatureError('bad_request')          # the same car removed and replaced, or replaced twice
+        tids.add(tid)
+        mh = _hexid(x['model'], 'bad_request')
+        if mh not in MODELS:
+            raise fl.FeatureError('unknown_model')
+        rec = x.get('record', 'auto')
+        if rec not in ('auto', 'donor', 'none'):
+            raise fl.FeatureError('bad_request')
+        plate = plate_bytes(x['plate']) if x.get('plate') is not None else None
+        replace.append({'tid': tid, 'target': {'kind': kind, 'val': val}, 'model': mh, 'record': rec, 'plate': plate})
     return {'add': out, 'give': gives, 'ledger': ledger, 'experimental': exp, 'autosave': autosave, 'plates': edits,
-            'upgrades': upgrades}
+            'upgrades': upgrades, 'remove': remove, 'replace': replace}
 
 
 # ---------------------------------------------------------------- planning
@@ -955,16 +1103,52 @@ def _fresh32(seed, taken):
         k += 1
 
 
+def _vehicle_child_rows(mh):
+    """Child rows (item, slot, eq) a newly added non-edition garage vehicle carries under its vehicle row:
+    registration (item 0x1b0f3a0e at slotid_registration, eq=True) for motorised road vehicles so the car
+    spawns registered instead of red/WANTED; the five base wear rows (eq=False) for four-wheeled civilian
+    road vehicles whose model name is known; and the model's own trunk row (eq=False) when garagedata.MODELS
+    records one. Bicycles, aircraft, watercraft, trains and trailers carry no registration or wear rows."""
+    m = MODELS[mh]
+    rows = []
+    if m['class'] not in NO_REG_CLASSES and m['gameClass'] != 'VC_CYCLE':
+        rows.append((REGISTRATION_ITEM, S_REGISTRATION, True))
+        if m['class'] in WEAR_CLASSES and m['name']:
+            for kind, item in WEAR_ROWS:
+                rows.append((item, J('slotid_vmod_%s_base_wear_%s' % (m['name'], kind)), False))
+    trunk = m['trunk'] or None
+    if trunk:
+        rows.append((TRUNK_ITEM[trunk], S_TRUNK, False))
+    return rows
+
+
 def _donor(mh, edition):
-    """The donor record of a model (or of its edition car): {'hex', 'crc', ...} or None."""
+    """The record source of a model (or of its edition car): a garagedata donor or a garagestock stock build, or None.
+    Edition cars and curated SPECIAL_VEHICLES keep their garagedata donor (the PS5-confirmed Rhino route). For normal
+    models, prefer a clean native stock build (garagestock.STOCK, source='native'), then a clean un-upgraded
+    garagedata donor, then a shared community build, then an upgraded garagedata donor."""
     if edition:
         return EDITIONS[mh]['donor']
-    return gd.DONORS.get(mh)
+    if mh in SPECIAL_VEHICLES:
+        return gd.DONORS.get(mh)
+    stock = gs.STOCK.get(mh)
+    donor = gd.DONORS.get(mh)
+    if stock is not None and stock['source'] == 'native':
+        return stock
+    if donor is not None and not donor['upgrades']:
+        return donor
+    if stock is not None:
+        return stock
+    return donor
 
 
 def _record_mode(a):
-    """'donor' or 'none' for one add: auto uses a donor that carries no upgrade words, and for an edition car none (the
-    car before delivery, which the game delivers itself)."""
+    """'donor' or 'none' for one add. An explicit 'donor' or 'none' is honoured as asked. For 'auto': an edition car
+    gets none (the car before delivery, which the game delivers itself); a garage_seen civilian model gets 'donor'
+    whenever a complete stock build (garagestock.STOCK) or donor record (garagedata.DONORS) exists so the game spawns
+    it with all parts (wheels, tyres, doors, bodywork) instead of a stripped shell, falling back to 'none' only for
+    the few models without a build (like the Jugular); garage_unseen and SPECIAL models get 'donor' when a native
+    stock build or clean (un-upgraded) donor record exists (keeping the Rhino Tank's PS5-confirmed route)."""
     d = _donor(a['model'], a['edition'])
     if a['record'] == 'donor':
         if d is None:
@@ -974,7 +1158,9 @@ def _record_mode(a):
         return 'none'
     if a['edition']:
         return 'none'
-    return 'donor' if d is not None and not d['upgrades'] else 'none'
+    if MODELS[a['model']]['tag'] == 'garage_seen':
+        return 'donor' if d is not None else 'none'
+    return 'donor' if d is not None and (d.get('source') == 'native' or not d['upgrades']) else 'none'
 
 
 def _registered_model(row, view):
@@ -1206,15 +1392,22 @@ def _build(v, ctx, gives, adds, upgrades=()):
             objects.append({'what': 'edition_car', 'add': a, 'rows': rows[first:], 'key': key})
             continue
         g, k = a['garage'], a['k']
-        trunk = MODELS[mh]['trunk'] or None
-        block = guids.block(2 if trunk else 1)
+        child_specs = _vehicle_child_rows(mh)
+        block = guids.block(1 + len(child_specs))
         gguid = g['row']['guid'] if g['row'] is not None else garage_guid[(g['pid'], g['ambient'])]
-        serial = _fresh32('sgarage/serial/%08x/%d' % (mh, block[0] & M32), serial_taken)
+        rec_src = _donor(mh, False) if a['mode'] == 'donor' else None
+        config = rec_src.get('config', 0) if rec_src else 0
+        if config and config not in serial_taken and config != M32:
+            serial_taken.add(config)
+            serial = config
+        else:
+            serial = _fresh32('sgarage/serial/%08x/%d' % (mh, block[0] & M32), serial_taken)
+        preset = rec_src.get('preset', 0) if rec_src else 0
         key = 0
         if a['mode'] == 'donor':
             key = _fresh32('sgarage/record/%08x/%d' % (mh, block[0] & M32), key_taken)
-            records.append((key, gd.DONORS[mh], a['plate']))
-        item, bits, preset = MODELS[mh]['item'], PARKED_BITS if key else 0, 0
+            records.append((key, rec_src, a['plate']))
+        item, bits = MODELS[mh]['item'], REGISTERED_BITS if key else 0
         first_name = last_name = 0
         if mh in garagephone.RECIPES:
             item = next((x for x in garagephone.SEDAN_ITEMS if x not in registered), None)
@@ -1236,8 +1429,8 @@ def _build(v, ctx, gives, adds, upgrades=()):
         row = _vehicle_row(block[0], gguid, item, SPOT[k], SPOT[k], serial, key, bits, g['pid'], preset)
         row.update({V_B3: first_name, V_A5: last_name})
         rows.append(row)
-        if trunk:
-            rows.append(_main_row(block[1], block[0], TRUNK_ITEM[trunk], S_TRUNK))
+        for idx, (item, slot_h, eq) in enumerate(child_specs, 1):
+            rows.append(_main_row(block[idx], block[0], item, slot_h, eq=eq))
         objects.append({'what': 'vehicle', 'add': a, 'rows': rows[first:], 'key': key, 'spot': _spot_id(g['pid'], g['ambient'], k)})
     for u in upgrades:
         if not u['rows_spec']:
@@ -1294,6 +1487,46 @@ def _write_inventory(t, v, rows):
     return t, new_parents, items, main, veh
 
 
+def _record_footer(recs):
+    """Borrow the terminator footer word from an existing valid vehicle record in the save,
+    matching the format verified on PS5; fall back to DEFAULT_FOOTER when no record exists."""
+    for rec in reversed(recs):
+        raw = _record_raw(rec)
+        if raw is not None and record_tlvs(raw) is not None:
+            return struct.unpack_from('<I', raw, len(raw) - 8)[0]
+    return DEFAULT_FOOTER
+
+
+def _stock_record_raw(d, plate=None, footer=DEFAULT_FOOTER):
+    """Build a garage-form packed vehicle record (header + tag-1 parts + tag-7 plate + terminator)
+    from a garagestock.STOCK entry and return (bytes, CRC-32)."""
+    plate = DONOR_BYTES if plate is None else plate
+    if not isinstance(plate, bytes) or len(plate) != PLATE_LEN:
+        raise fl.FeatureError('verify_failed')
+    parts_bytes = bytes.fromhex(d['parts_hex'])
+    if not parts_bytes or len(parts_bytes) % 4 != 0:
+        raise fl.FeatureError('verify_failed')
+    wc = len(parts_bytes) // 4
+    if wc > 0xffff:
+        raise fl.FeatureError('verify_failed')
+    parts_len = 4 * wc + 4
+    total = 42 + len(parts_bytes) + 12 + PLATE_LEN + 12
+    out = bytearray(total)
+    struct.pack_into('<IIIIII', out, 0, total, 0, 10, 1, d['spec'] & M32, d['model'] & M32)
+    struct.pack_into('<H', out, 24, 0)
+    struct.pack_into('<IIII', out, 26, 1, parts_len, 0, wc)
+    out[42:42 + len(parts_bytes)] = parts_bytes
+    p_at = 42 + len(parts_bytes)
+    struct.pack_into('<III', out, p_at, PLATE_TAG, PLATE_LEN, 0)
+    out[p_at + 12:p_at + 12 + PLATE_LEN] = plate
+    struct.pack_into('<III', out, p_at + 12 + PLATE_LEN, M32, footer & M32, 0)
+    raw = bytes(out)
+    p = record_plate(raw)
+    if p is None or p[0] != 'garage' or p[2] != plate or len(record_words(raw) or ()) != wc:
+        raise fl.FeatureError('verify_failed')
+    return raw, zlib.crc32(raw) & M32
+
+
 def _donor_raw(d, plate=None):
     """(bytes, CRC-32) of a donor record as it is written: the 8 plate bytes given, or Save Garage's DONOR_BYTES, in its
     plate TLV in place of the template's SGARAGE (every donor is in the garage form, the plate TLV alone), with the CRC
@@ -1309,11 +1542,18 @@ def _donor_raw(d, plate=None):
     return raw, zlib.crc32(raw) & M32
 
 
-def _write_records(t, records):
+def _record_raw_bytes(d, plate=None, footer=DEFAULT_FOOTER):
+    """(bytes, CRC-32) for either a garagestock stock build or a pre-packed garagedata donor record."""
+    if d.get('kind') == 'stock':
+        return _stock_record_raw(d, plate, footer)
+    return _donor_raw(d, plate)
+
+
+def _write_records(t, records, footer=DEFAULT_FOOTER):
     a, z = fl.walk(t, fl.CODE, fl.key(SEC_VEH), K_RECORDS)
     toks = []
     for key, d, plate in records:
-        raw, crc = _donor_raw(d, plate)
+        raw, crc = _record_raw_bytes(d, plate, footer)
         toks.append(b'{"%s":%d,"%s":1,"%s":%d,"%s":{"$content":"char_array","$data":[%s]}}' % (
             K_REC_ID.encode(), key, K_REC_VER.encode(), K_REC_CRC.encode(), crc, K_REC_BYTES.encode(),
             b','.join(b'%d' % x for x in raw)))
@@ -1384,18 +1624,286 @@ def _verify_inventory(t_new, v, exp):
     _view(t_new)                                        # every rule the game keeps still holds
 
 
+# ---------------------------------------------------------------- removing a vehicle (the exact inverse of add)
+def _locate_vehicle(v, r, main_garage):
+    """(where, spot) of one vehicle row. where: 'garage' | 'exclusive' | 'impound' | 'storage'. spot: (property,
+    ambient, index) when the car stands in a spot, the same spot read() shows for it, else None."""
+    par = v['by_guid'].get(r['parent_guid'])
+    c = r['cols']
+    if par is not None and par['slot'] == S_GARAGE:
+        cont = v['by_guid'].get(par['parent_guid'])
+        prop = v['by_guid'].get(cont['parent_guid']) if cont else None
+        if prop is not None and PROPERTIES.get(prop['item'], {}).get('kind') == 'impound':
+            return 'impound', None
+        if prop is not None and r['slot'] in SPOT_INDEX:
+            return 'garage', (prop['item'], cont['slot'] == S_AMBIENT, SPOT_INDEX[r['slot']])
+        return 'garage', None
+    if par is v['exclusive']:
+        if c[V_PROP] and (c[V_PARK] & M32) in SPOT_INDEX:
+            pid = c[V_PROP] & M32
+            return 'exclusive', (pid, (pid, False) not in main_garage and (pid, True) in main_garage, SPOT_INDEX[c[V_PARK] & M32])
+        return 'exclusive', None
+    return ('impound' if c[V_IMPOUND] else 'storage'), None
+
+
+def _subtree(v, guid):
+    """The vehicle row at `guid` and all its parts (every descendant), by walking the inventory's parent links. These
+    are the rows add would have written for the car (the vehicle row and, under it, its trunk, kit, registration and
+    mod rows), the rows remove takes out."""
+    rows, seen, stack = [v['by_guid'][guid]], {guid}, [guid]
+    while stack:
+        g = stack.pop()
+        for c in v['kids'].get(g, ()):
+            if c['guid'] not in seen:
+                seen.add(c['guid'])
+                rows.append(c)
+                stack.append(c['guid'])
+    return rows
+
+
+def _col_span(t, cvs, cve):
+    """(inner data span, [token bytes], is a bare true/false list) of one inventory column's value at t[cvs:cve],
+    whether a typed array object {"$content":..,"$data":[..]} or a bare [true,false,..] list."""
+    if t[cvs] == ord('['):                              # a bare true/false list (the equipped flags)
+        inner = t[cvs + 1:cve - 1]
+        return (cvs + 1, cve - 1), (inner.split(b',') if inner else []), True
+    span, toks = fl.typed_values(t, cvs)
+    if span is None:                                    # a typed array with no $data: only an empty column, which a dropped row can't be in
+        raise fl.FeatureError('verify_failed')
+    return span, list(toks), False
+
+
+def _remove_layout(v, removed):
+    """The bookkeeping both the splice and the expected post-state use, worked out once from the rows to drop: per list
+    the dropped positions and the kept rows in order, the ParentGuids kept (old order) with their new indices, and the
+    new Items array (each entry's position re-numbered, the dropped rows' entries gone, the order kept)."""
+    drop_pos = {}
+    for r in removed:
+        drop_pos.setdefault(r['list'], set()).add(r['pos'])
+    kept_rows = {li: [r for r in v['rows'] if r['list'] == li and r['pos'] not in drop_pos.get(li, ())]
+                 for li in range(1, len(LISTS) + 1)}
+
+    def new_pos(li, p):
+        return p - sum(1 for x in drop_pos.get(li, ()) if x < p)
+
+    kept_guids = {r['parent_guid'] for rows in kept_rows.values() for r in rows}
+    new_parents = [g for g in v['parents'] if g in kept_guids]
+    new_parent_index = {g: i for i, g in enumerate(new_parents)}
+    new_items = [(new_pos(it & 0xf, it >> 4) << 4) | (it & 0xf) for it in v['items'] if (it >> 4) not in drop_pos.get(it & 0xf, ())]
+    return {'drop_pos': drop_pos, 'kept_rows': kept_rows, 'new_parents': new_parents,
+            'new_parent_index': new_parent_index, 'new_items': new_items}
+
+
+def _col_set(obj, key, newlist):
+    """Put a new value list into one column of a parsed inventory list (a bare list, or a typed array's $data)."""
+    x = obj[key]
+    if isinstance(x, list):
+        obj[key] = newlist
+    else:
+        x['$data'] = newlist
+
+
+def _p_changed(v, lay, li):
+    return any(lay['new_parent_index'][r['parent_guid']] != r['parent'] for r in lay['kept_rows'][li])
+
+
+def _expected_after_remove(v, lay):
+    """The parsed Lucia inventory the splice must produce: the kept rows only, ParentGuids compacted and the parent
+    indices and Items re-numbered to match. Built from the parsed values (the splice is built from the text), so the
+    two are independent and _verify_inventory refuses unless they agree."""
+    exp = copy.deepcopy(v['inv'])
+    for li, L in enumerate(LISTS, 1):
+        dropped, kept = lay['drop_pos'].get(li), lay['kept_rows'][li]
+        if not dropped and not _p_changed(v, lay, li):
+            continue
+        obj = exp[L]
+        for key in list(obj):
+            cur = obj[key]
+            vals = cur if isinstance(cur, list) else cur['$data']
+            if key == P:
+                _col_set(obj, key, [lay['new_parent_index'][r['parent_guid']] for r in kept])
+            elif dropped:
+                _col_set(obj, key, [vals[r['pos']] for r in kept])
+    _col_set(exp, money.K_ITEMS, lay['new_items'])
+    _col_set(exp, money.K_PARENTS, lay['new_parents'])
+    return exp
+
+
+def _remove_inventory(t, v, lay):
+    """Lucia's inventory with the dropped rows spliced out of her main and vehicle lists, their Items entries and the
+    freed ParentGuids gone, and the parent indices and Items re-numbered: every kept value stays the exact bytes the
+    game wrote (the dropped tokens are removed, the rest joined again), so other bytes are untouched."""
+    a_invs, _ = fl.walk(t, fl.CODE, fl.key(SEC_INV), K_INVS)
+    inv0 = fl.elements(t, a_invs)[0][0]
+    mem = {k: (vs, ve) for k, vs, ve in fl.members(t, inv0)}
+    edits = []
+    for li, L in enumerate(LISTS, 1):
+        dropped, kept = lay['drop_pos'].get(li), lay['kept_rows'][li]
+        if not dropped and not _p_changed(v, lay, li):
+            continue
+        for key, cvs, cve in fl.members(t, mem[L][0]):
+            (s0, s1), toks, _bare = _col_span(t, cvs, cve)
+            if key == P:
+                newtoks = [b'%d' % lay['new_parent_index'][r['parent_guid']] for r in kept]
+            elif dropped:
+                newtoks = [toks[r['pos']] for r in kept]
+            else:
+                continue                                # only the parent index moved on this list
+            edits.append((s0, s1, b','.join(newtoks)))
+    (is0, is1), _it, _b = _col_span(t, *mem[money.K_ITEMS])
+    edits.append((is0, is1, b','.join(b'%d' % x for x in lay['new_items'])))
+    (ps0, ps1), ptoks, _b = _col_span(t, *mem[money.K_PARENTS])
+    keep = set(lay['new_parents'])
+    edits.append((ps0, ps1, b','.join(tok for g, tok in zip(v['parents'], ptoks) if g in keep)))
+    for s0, s1, new in sorted(edits, key=lambda e: -e[0]):   # from the end, so earlier spans stay valid
+        t = t[:s0] + new + t[s1:]
+    return t
+
+
+def _remove_records(t, recs, drop):
+    """The Vehicles section with the records at the indices in `drop` spliced out: the kept records stay the exact
+    bytes they were (the array rebuilt from their slices), nothing else touched."""
+    a, z = fl.walk(t, fl.CODE, fl.key(SEC_VEH), K_RECORDS)
+    els = fl.elements(t, a)
+    if len(els) != len(recs):
+        raise fl.FeatureError('verify_failed')
+    kept = [t[s:e] for i, (s, e) in enumerate(els) if i not in drop]
+    return t[:a + 1] + b','.join(kept) + t[z - 1:]
+
+
+def _apply_removes(b, req):
+    """Take out every car named by req['remove'] and the car each req['replace'] names, in one inventory and one
+    Vehicles-section write. Returns (new bytes, log, freed) where freed[target id] is ('ok', spot) for a car taken out
+    of a garage spot, ('ok', None) for one taken from elsewhere, or ('absent', None) when no car matched (a clean
+    no-op, so removing a car that isn't there changes nothing). Refuses (nothing written) with record_shared (the
+    record is used by more than this car), remove_unsupported (a part outside the main and vehicle lists, which no
+    game-written save has) or bad_spot (a replace whose car isn't standing in a garage spot)."""
+    s = fl.Save(b)
+    t = s.text(SEC_INV)
+    v = _view(t)
+    main_garage = {(g['pid'], g['ambient']) for g in _garages(v)}
+    try:
+        recs = fl.payload(s.text(SEC_VEH), SEC_VEH)[K_RECORDS]
+        if not isinstance(recs, list):
+            raise ValueError
+    except (KeyError, ValueError, TypeError, money.SaveError):
+        raise fl.FeatureError('garage_layout')
+    refs = Counter()                                    # how many vehicle rows (any inventory) use each SaveKey
+    for inv in v['invs']:
+        obj = (inv.get(K_VEH) or {}) if isinstance(inv, dict) else {}
+        refs.update(x & M32 for x in (obj.get(V_KEY) or {}).get('$data', []) if isinstance(x, int) and x & M32)
+    rec_by_id = {}
+    for i, rec in enumerate(recs):
+        if isinstance(rec, dict) and isinstance(rec.get(K_REC_ID), int):
+            rec_by_id.setdefault(rec[K_REC_ID] & M32, []).append(i)
+    descs = [dict(d, need_spot=False) for d in req['remove']] + \
+            [dict(rep['target'], tid=rep['tid'], need_spot=True) for rep in req['replace']]
+    freed, chosen, picked = {}, [], set()
+    for d in descs:
+        row = None
+        for r in v['vehicles']:
+            if d['kind'] == 'key':
+                if (r['cols'][V_KEY] & M32) == d['val']:
+                    row = r
+                    break
+            elif _locate_vehicle(v, r, main_garage)[1] == d['val']:
+                row = r
+                break
+        if row is None:
+            freed[d['tid']] = ('absent', None)
+            continue
+        where, spot = _locate_vehicle(v, row, main_garage)
+        if d['need_spot'] and (where != 'garage' or spot is None):
+            raise fl.FeatureError('bad_spot')           # replace puts a car in a garage spot: its car must stand in one
+        freed[d['tid']] = ('ok', spot)
+        if row['guid'] not in picked:
+            picked.add(row['guid'])
+            chosen.append((row, spot, where))
+    if not chosen:
+        return b, [], freed
+    removed, drop_recs, log, seen = [], set(), [], set()
+    for row, spot, where in chosen:
+        for r in _subtree(v, row['guid']):
+            if r['list'] not in (1, 2):
+                raise fl.FeatureError('remove_unsupported')
+            if id(r) not in seen:
+                seen.add(id(r))
+                removed.append(r)
+        key = row['cols'][V_KEY] & M32
+        if key:
+            if refs[key] != 1 or len(rec_by_id.get(key, [])) != 1:
+                raise fl.FeatureError('record_shared')
+            drop_recs.add(rec_by_id[key][0])
+        mh = next((m['hash'] for m in MODELS.values() if m['item'] == row['item']), None)
+        log.append({'what': 'garage', 'step': 'remove', 'model': fl.hexid(mh) if mh is not None else None,
+                    'key': fl.hexid(key) if key else None, 'record': bool(key),
+                    'label': 'Vehicle removed: %s%s' % (model_label(mh) if mh is not None else fl.hexid(row['item']),
+                             ' (%s, spot %d)' % (property_label(spot[0]), spot[2] + 1) if spot else ''),
+                    'from': 'parked' if spot else where, 'to': 'removed',
+                    'spot': _spot_id(*spot) if spot else None, 'rows': len(_subtree(v, row['guid']))})
+    lay = _remove_layout(v, removed)
+    t2 = _remove_inventory(t, v, lay)
+    _verify_inventory(t2, v, _expected_after_remove(v, lay))
+    s.set_text(SEC_INV, t2)
+    if drop_recs:
+        vt = s.text(SEC_VEH)
+        whole = fl.payload(vt, SEC_VEH)
+        old = whole[K_RECORDS]
+        vt2 = _remove_records(vt, old, drop_recs)
+        whole2 = fl.payload(vt2, SEC_VEH)
+        if whole2[K_RECORDS] != [r for i, r in enumerate(old) if i not in drop_recs] or \
+                {k: x for k, x in whole2.items() if k != K_RECORDS} != {k: x for k, x in whole.items() if k != K_RECORDS}:
+            raise fl.FeatureError('verify_failed')
+        s.set_text(SEC_VEH, vt2)
+    return s.build(), log, freed
+
+
+def _replace_add(rep, spot, experimental):
+    """The add the chosen replacement model becomes, in the freed spot, in the internal shape _plan takes."""
+    if spot[1] and not experimental:
+        raise fl.FeatureError('experimental_only')      # a safehouse parking spot stays experimental
+    return {'model': rep['model'], 'edition': False, 'record': rep['record'], 'spot': spot, 'plate': rep['plate']}
+
+
 # ---------------------------------------------------------------- apply
 def apply(b, choice):
     """choice: {'add': [{'model': hash, 'spot': id (optional), 'record': 'auto' | 'donor' | 'none', 'edition': bool,
     'trunk': n (optional), 'plate': text (optional, with a record)}], 'properties': {'give': [property ids], 'ledger':
     bool}, 'plates': [{'key': record id, 'from': the plate read() gave, 'to': text}], 'upgrades': [{'key': record id,
-    'add': ['turbo' | 'transmission' | 'nitrous']}], 'experimental': bool, 'autosave': bool (optional)} -> (new bytes, log).
+    'add': ['turbo' | 'transmission' | 'nitrous']}], 'remove': [car ...], 'replace': [{'key': car, 'model': hash,
+    'record': 'auto' | 'donor' | 'none' (optional), 'plate': text (optional)}], 'experimental': bool,
+    'autosave': bool (optional)} -> (new bytes, log).
+
+    remove and replace name a car by its record id (SaveKey, 8 hex or an int) or, for a car that has no record, by its
+    spot id (the "<property>:<spot>" read() gives, a colon in it). remove takes the car out; replace takes it out and
+    adds the chosen model in the freed spot (the ordinary add path fills it, so the model's own record, trunk, plate and
+    all the add checks apply). remove and replace run first, so an added or replaced car can reuse the freed GUIDs,
+    serials and record ids, and the freed spot.
+
+    Removing a car is the exact inverse of adding one: only that car's own rows go -- its vehicle row and, under it, its
+    trunk, kit, registration and mod rows (its whole subtree) -- and its vehicle record, nothing else. The inventory's
+    Items array and ParentGuids are re-numbered, a ParentGuids entry no row points to any more is dropped, and every
+    kept value stays the exact bytes the game wrote. No stat, compendium, unlock or ledger value is touched, so a model
+    stays "owned" and the 100% count unchanged even when its last car goes (removing a car never lowers completion):
+    add-then-remove returns the inventory and the records to the original bytes, the rest as the add left it. Removing a
+    car that isn't in the save is a clean no-op. The result is re-parsed and re-checked against an expected post-state
+    (both the inventory section and the vehicle-record section) and refused (FeatureError, nothing written) if it is
+    off: verify_failed, or record_shared (its record is used by another car too), remove_unsupported (a part outside the
+    main and vehicle lists, which no game-written save has) or bad_spot (a replace whose car isn't in a garage spot).
+
     A plate's text is laid out as the game lays plates out (PLATES). Properties the save owns, edition cars it has, cars
     named without a spot whose model it has, spots already holding that model, plates a car has already and upgrades it
     has already are skipped, so applying the result again changes nothing."""
     req = _choice(choice)
+    log = []
+    if req['remove'] or req['replace']:
+        b, log, freed = _apply_removes(b, req)
+        for rep in req['replace']:
+            status, spot = freed.get(rep['tid'], ('absent', None))
+            if status == 'ok':                          # the car was there and in a garage spot; fill the freed spot
+                req['add'].append(_replace_add(rep, spot, req['experimental']))
     if not req['add'] and not req['give'] and not req['plates'] and not req['upgrades']:
-        return b, []
+        return b, log
     s = fl.Save(b)
     t = s.text(SEC_INV)
     v = _view(t)
@@ -1404,13 +1912,12 @@ def apply(b, choice):
     plates = _plan_plates(req, s, v)
     upgrades = _plan_upgrades(req, s, v)
     if not gives and not adds and not plates and not upgrades:
-        return b, []
+        return b, log
     rows, records, objects = _build(v, ctx, gives, adds, upgrades)
     if len(v['items']) + len(rows) > ITEM_BUDGET and rows:
         raise fl.FeatureError('item_limit')
     if len(v['vehicles']) + sum(1 for r in rows if r['list'] == 2) > MAX_VEHICLES and rows:
         raise fl.FeatureError('vehicle_limit')
-    log = []
     # inventory
     if rows:
         t2, new_parents, items, main, veh = _write_inventory(t, v, rows)
@@ -1421,8 +1928,9 @@ def apply(b, choice):
         vt = s.text(SEC_VEH)
         whole = fl.payload(vt, SEC_VEH)
         old = whole[K_RECORDS]
+        footer = _record_footer(old)
         vt2, edited = _write_record_edits(vt, old, plates, upgrades) if (plates or upgrades) else (vt, {})
-        vt2 = _write_records(vt2, records) if records else vt2
+        vt2 = _write_records(vt2, records, footer=footer) if records else vt2
         whole2 = fl.payload(vt2, SEC_VEH)
         new = whole2[K_RECORDS]
         expect = list(old)
@@ -1431,7 +1939,7 @@ def apply(b, choice):
                                             K_REC_BYTES: {'$content': 'char_array', '$data': list(raw_bytes)}})
         want = []
         for key, d, plate in records:
-            raw, crc = _donor_raw(d, plate)
+            raw, crc = _record_raw_bytes(d, plate, footer=footer)
             want.append({K_REC_ID: key, K_REC_VER: 1, K_REC_CRC: crc, K_REC_BYTES: {'$content': 'char_array', '$data': list(raw)}})
         changed = [new[idx] for idx in edited] + new[len(old):]
         if new != expect + want or {k: x for k, x in whole2.items() if k != K_RECORDS} != {k: x for k, x in whole.items() if k != K_RECORDS} \
@@ -1578,8 +2086,9 @@ def read(b):
     out = {'feature': FEATURE, 'problem': None, 'risk': 'experimental', 'size': len(b), 'autosaveMax': AUTOSAVE_MAX,
            'itemLimit': ITEM_LIMIT, 'itemReserve': ITEM_RESERVE, 'itemMax': ITEM_BUDGET, 'maxVehicles': MAX_VEHICLES,
            'upgrades': {'supported': list(UPGRADE_ORDER),
-                        'items': [{'id': k, 'label': UPGRADES[k]['label']} for k in UPGRADE_ORDER],
-                        'experimental': True, 'tested': False, 'why': UPGRADES_NOTE},
+                        'items': [{'id': k, 'label': UPGRADES[k]['label'], 'category': UPGRADES[k]['category'],
+                                   'detail': UPGRADES[k]['detail']} for k in UPGRADE_ORDER],
+                        'experimental': True, 'tested': True, 'why': UPGRADES_NOTE},
            'trunks': {'supported': 'the model\'s own size only', 'why': 'No game-written row gives a model another trunk size.'},
            'plates': {'length': PLATE_LEN, 'half': PLATE_HALF, 'gap': PLATE_GAP, 'chars': PLATE_CHARS, 'donor': plate_text(DONOR_BYTES)}}
     try:
@@ -1625,6 +2134,8 @@ def read(b):
                 pid = r['cols'][V_PROP] & M32
                 spot_id = _spot_id(pid, (pid, False) not in main_garage and (pid, True) in main_garage, SPOT_INDEX[r['cols'][V_PARK] & M32])
             up = ups.get(r['guid'])
+            m_info = MODELS.get(mh) if mh is not None else None
+            installed_parts = _installed_parts(m_info['name'] if m_info else None, v['kids'].get(r['guid'], ()))
             vehicles.append({'model': fl.hexid(mh) if mh is not None else None, 'item': fl.hexid(r['item']),
                              'label': model_label(mh) if mh is not None else fl.hexid(r['item']), 'where': where, 'registration': registration,
                              'owner': {J('player_lucia'): 'Lucia', J('player_jason'): 'Jason', 0: 'Unassigned'}.get(owner, fl.hexid(owner)),
@@ -1633,9 +2144,11 @@ def read(b):
                              'key': (cars.get(r['guid']) or {}).get('key'), 'plate': (cars.get(r['guid']) or {}).get('plate'),
                              'plateEdit': bool(cars.get(r['guid'])) and not cars[r['guid']]['why'],
                              'plateWhy': (cars.get(r['guid']) or {'why': 'layout'})['why'],
+                             'plateReverts': (cars.get(r['guid']) or {}).get('reverts', False),
                              'upgradeEdit': bool(up) and not up['why'],
                              'upgradeWhy': (up or {'why': 'layout'})['why'],
-                             'upgrades': {'installed': up['installed'], 'canAdd': up['canAdd'], 'blocked': up['blocked']} if up and not up['why'] else None})
+                             'upgrades': {'installed': up['installed'], 'canAdd': up['canAdd'], 'blocked': up['blocked']} if up and not up['why'] else None,
+                             'installedParts': installed_parts})
         out['vehicles'] = vehicles
         spots = []
         for g in _garages(v):
@@ -1664,10 +2177,13 @@ def read(b):
     out['properties'] = props
     cat = []
     for mh, m in MODELS.items():
-        d = gd.DONORS.get(mh)
+        d = _donor(mh, False)
+        child_rows = _vehicle_child_rows(mh)
         cat.append({'model': fl.hexid(mh), 'name': m['name'], 'label': m['label'], 'class': m['class'], 'tag': m['tag'],
                     'seen': m['seen'], 'trunk': m['trunk'], 'edition': m['edition'] or None, 'reason': m['reason'],
-                    'owned': mh in owned_models, 'special': mh in SPECIAL_VEHICLES and d is not None,
+                    'owned': mh in owned_models, 'special': mh in SPECIAL_VEHICLES and mh in gd.DONORS,
+                    'childRows': len(child_rows),
+                    'registered': any(slot == S_REGISTRATION for _, slot, _ in child_rows),
                     'donor': {'source': d['source'], 'words': d['words'], 'bytes': d['bytes'], 'upgrades': list(d['upgrades']),
                               'note': d['note']} if d else None,
                     'editionCar': EDITIONS[mh]['edition'] if mh in EDITIONS else None})
@@ -1685,3 +2201,30 @@ def read(b):
     out['editionCars'] = eds
     out['tags'] = dict(Counter(m['tag'] for m in MODELS.values()))
     return out
+
+
+def fill_plan(b, models=None, unseen=False):
+    """The "own every vehicle" request the game can hold: {'add': [{'model': hex}, ...], 'left': n, 'skipped': [...]} for
+    apply(), listing the catalogue's models the save doesn't own, up to the free garage spots (the first free spot of
+    each is picked by apply) and the phone's 40-vehicle limit. Models with a donor record come first (they are the cars
+    the game can deliver), then the garage_seen models without one (added without a record, as a car never spawned), and
+    with unseen=True the rest that no game-written garage shows. Edition cars, special vehicles and cars the save already
+    owns are left out; models limits it to those hashes. Nothing is written: read the plan, then call apply() with it."""
+    r = read(b)
+    if r.get('problem'):
+        raise fl.FeatureError(r['problem'])
+    want = None if models is None else {_hexid(x, 'bad_request') for x in models}
+    owned = {c['model'] for c in r['catalogue'] if c['owned']}
+    room = min(r['freeSpots'], MAX_VEHICLES - len(r['vehicles']))
+    ranked = []
+    for c in r['catalogue']:
+        mh = int(c['model'], 16)
+        if c['owned'] or c['special'] or c['tag'] == 'edition' or (want is not None and mh not in want):
+            continue
+        if c['tag'] == 'garage_unseen' and not unseen:
+            continue
+        ranked.append((0 if c['donor'] and (c['donor']['source'] == 'native' or not c['donor']['upgrades']) else 1 if c['donor'] else 2, c['label'], c['model']))
+    ranked.sort()
+    picks = ranked[:max(0, room)]
+    return {'add': [{'model': m} for _, _, m in picks], 'left': len(ranked) - len(picks), 'room': max(0, room),
+            'withRecord': sum(1 for k, _, _ in picks if k < 2), 'owned': len(owned)}

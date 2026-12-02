@@ -60,7 +60,7 @@ The whole app state, polled about once a second by the UI.
   "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged", "savedAt": "2026-11-23T16:50:01Z" | null}],   // story saves left out: "damaged" or "layout"
   "users": [{"id": "1447854d", "name": "Name"}],   // the users of the PS5 the session came from (its transfer data)
   "fileCount": 11,                                    // saves of the downloaded account, all of which go back to the PS5
-  "version": "1.38.1",
+  "version": "1.42.4",
   "canQuit": false,                                   // true in the desktop builds
   "update": {"auto": true, "mode": "install", "why": null, "flavour": "windows", "status": "ready", "current": "1.30.0",
              "latest": "1.30.1", "error": null, "progress": null, "total": null, "checked": 1795651200, "installed": null,
@@ -112,7 +112,13 @@ has one or more of its own boxes but holds $0 (no money rows yet), it is still l
 `experimental: true` (experimental, not tested on a PS5 yet); editing it adds the needed money rows under its existing own
 boxes. The safehouse bed stash under `property_storage` (ten $20,000 cash boxes in game-written saves, $200,000 max) is
 listed as `kind: "stash"` with `boxes`, `empty` and `experimental: true` (also experimental, not tested on a PS5 yet),
-kept separate from Lucia's wallet `cash`. The game adds one own box per
+kept separate from Lucia's wallet `cash`. BuckMe's pending deposits account (`0x72151ac3` under `slotid_banks`, holding
+a single `currency_cash` row at `slotid_currency` paired with the pending queue `$0x92a8e532` in `ScriptBankLedger`) is
+listed as `kind: "pending"` with `chunkSize` (half the checking account's own-box `max`), `maxEntries` (100),
+`entries` (active queued ledger entries), `empty` and `experimental: true` (experimental, not tested on a PS5 yet):
+editing it stores the total in one inventory slot, splits the ledger queue into `Balance: -1` chunks of `chunkSize` so
+each clears automatically as checking room opens up, and moves `moneyownednowbank` and `moneyownednow` by the same
+delta. The game adds one own box per
 BuckMe tier, and `tier` names the highest the save has: `standard` ($15,000), `silver` ($100,000), `gold` ($500,000)
 or `black` ($2,000,000, the tier the game calls Premium and its own top limit: 15,000 + 85,000 + 400,000 + 1,500,000,
 one money row in each box).
@@ -154,6 +160,18 @@ is known to have written for one character: adding guns (and items, below) may f
 `itemsFree` is what is left under it. `itemLimit` (4,095) is the size most saves stay under: an inventory past it is
 over the usual size, not damaged, and the page says so. `itemReserve` (300) is kept for compatibility; only the bank's
 extra stacks still keep it free.
+
+`guns` also reports, per character, `finishes`: what could still go under the guns it has, as `{guns, variants, mods,
+named, rows, rowsWithNamed}` (`variants` finishes the reference saves show, `mods` extra parts, `named` finishes the game
+only names, `rows` the inventory entries they take), and, at the top level, `discover`: `{missing, missingNamedFinishes}`,
+the weapon entries the compendium lacks. The guns edit (`guns` in the edits body) takes, besides the lists above,
+`"variants": {"lucia": "all" | [gun ids], "jason": ...}` (the finishes missing under guns the character has: kit rows in
+the gun's kit slot, 1, not equipped), `"mods"` (the same for extra parts under the gun's default kit), `"named": true`
+(also the finishes no save shows), `"discover": true` (every weapon and finish the saves list as discovered, never a gun
+no compendium lists) and `"complete": true`, all of it for both characters (every gun with a recipe, as experimental,
+every finish, every extra part, everything discovered). Applying twice changes nothing; a gun whose kit rows sit in another
+slot is left alone; `item_limit` and `verify_failed` refuse as for guns. The data is `engine/gunvariants.py` (hashes only),
+made by `scripts/gen_gunvariants.py`.
 
 `consumables` lists each character's consumables (`null`, with the reason in `errors.consumables`, when the save can't
 show them): `characters`, one per character (`key`, `name`), with `problem` (a refusal code, below, while nothing can

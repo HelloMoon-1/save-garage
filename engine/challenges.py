@@ -770,3 +770,96 @@ def _apply_trackers(b, want):
     s.set_text(SEC, new)
     log = [{'what': 'cheat', 'id': fl.hexid(r['id']), 'label': 'Cheat tracker completed', 'cheat': _cheat_of(r['id'])} for r in targets]
     return s.build(), log
+
+
+# ---------------------------------------------------------------- profile awards (the Trophies tab)
+AWARD_SET = 0x348d4be2
+AWARD_COUNT = 54                  # every game-written save holds exactly these 54, one per trophy but the Platinum
+# A complete award holds the empty parameter (so does every one of the 54 records in a 100% save). An incomplete award
+# holds the empty parameter or an unmet progress condition, in one of the two shapes the game writes: a single stat
+# threshold (type 3423802967: threshold + stat source) or an all-of list of such sub-conditions (type 4011723164,
+# carried by the one award that needs several stats at once). Across every real played save checked these were the only
+# non-empty shapes and no complete award ever carried one. Completing an award writes the empty parameter whatever shape
+# it held; an incomplete award in any other shape is one this version doesn't understand, so it is refused and nothing
+# is written. The 100% reference saves this was first built against are all complete, so they never showed a condition.
+_CONDITIONS = (b'{"$type":3423802967,', b'{"$type":4011723164,')
+
+
+def _awards(t):
+    """The profile-award records in text order. Raises layout_changed when the set isn't the 54 unique records this
+    expects or a complete award isn't empty, and award_condition when an incomplete award carries a progress condition
+    in a shape this version doesn't recognize (so a real save is refused rather than completed on an unknown layout)."""
+    aw = [r for r in _records(t) if r['set'] == AWARD_SET]
+    if len(aw) != AWARD_COUNT or len({r['id'] for r in aw}) != AWARD_COUNT:
+        raise fl.FeatureError('layout_changed')
+    for r in aw:
+        p = t[r['param'][0]:r['param'][1]]
+        if p == EMPTY_PARAM:
+            continue
+        if r['done']:
+            raise fl.FeatureError('layout_changed')                # a complete award always holds the empty parameter
+        if not any(p.startswith(c) for c in _CONDITIONS):
+            raise fl.FeatureError('award_condition')               # incomplete award, a progress condition we don't know
+    return aw
+
+
+def read_awards(b):
+    """{'done', 'of', 'awards': [{'id', 'done'}], 'problem'}: the 54 profile-wide awards, which follow the console
+    profile (a new playthrough starts with the old one's) and are very likely the in-save mirror of the trophy list.
+    Read only."""
+    try:
+        aw = _awards(fl.Save(b).text(SEC))
+    except (fl.FeatureError, KeyError, ValueError, IndexError) as e:
+        return {'done': None, 'of': AWARD_COUNT, 'awards': [], 'problem': str(e)}
+    return {'done': sum(1 for r in aw if r['done']), 'of': AWARD_COUNT,
+            'awards': [{'id': fl.hexid(r['id']), 'done': r['done']} for r in aw], 'problem': None}
+
+
+def apply_awards(b, choice):
+    """choice: {'awards': 'all' | [hex ids]} -> (new bytes, log). Each chosen award that isn't complete gets isComplete
+    true and the empty parameter, exactly what the 100% reference saves hold for all 54. No stat counts them, so nothing
+    else changes; applying the result again changes nothing. Only the 54 records of the awards set are touched: any
+    other layout is refused, and the result is checked section by section against what it must parse to."""
+    if not isinstance(choice, dict) or set(choice) != {'awards'}:
+        raise fl.FeatureError('bad_request')
+    want = choice['awards']
+    s = fl.Save(b)
+    t = s.text(SEC)
+    aw = _awards(t)
+    if want == 'all':
+        ids = {r['id'] for r in aw}
+    else:
+        if not isinstance(want, list) or not all(isinstance(x, str) for x in want):
+            raise fl.FeatureError('bad_request')
+        ids = set()
+        for x in want:
+            m = _HEX8.fullmatch(x)
+            if not m:
+                raise fl.FeatureError('bad_request')
+            ids.add(int(m.group(1), 16))
+        if ids - {r['id'] for r in aw}:
+            raise fl.FeatureError('unknown_challenge')
+    targets = sorted((r for r in aw if r['id'] in ids and not r['done']), key=lambda r: r['rec'][0])
+    if not targets:
+        return b, []
+    edits = []
+    for r in targets:
+        edits += [(r['done_span'][0], r['done_span'][1], b'true'), (r['param'][0], r['param'][1], EMPTY_PARAM)]
+    new = t
+    for a, z, rep in sorted(edits, key=lambda x: -x[0]):
+        new = new[:a] + rep + new[z:]
+    expect, done = json.loads(t), {r['id'] for r in targets}
+    for st in expect[fl.CODE][fl.key(SEC)][K_SETS]:
+        if int(st[K_SETID]['$data'], 16) == AWARD_SET:
+            for rec in st[K_LIST]:
+                if int(rec[K_ID]['$data'], 16) in done:
+                    rec[K_DONE] = True
+                    rec[K_PARAM] = json.loads(EMPTY_PARAM)
+    s.set_text(SEC, new)
+    out = s.build()
+    _verify(b, out, {s.index(SEC): expect})
+    after = _awards(fl.Save(out).text(SEC))           # read back: the chosen ones complete, the others as they were
+    was = {r['id']: r['done'] for r in aw}
+    if [r['id'] for r in after] != [r['id'] for r in aw] or any(r['done'] != (was[r['id']] or r['id'] in done) for r in after):
+        raise fl.FeatureError('verify_failed')
+    return out, [{'what': 'award', 'id': fl.hexid(r['id']), 'label': 'Profile award completed'} for r in targets]

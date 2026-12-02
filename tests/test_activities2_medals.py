@@ -117,6 +117,21 @@ class FreshFullEdit(unittest.TestCase):
         self.assertEqual(s0[challenges.SEC], s1[challenges.SEC])
         self.assertEqual(synth.stats_skeleton(s0[fl.STATS]), synth.stats_skeleton(s1[fl.STATS]))
 
+    def test_completed_medals_still_repair_missing_unlocks(self):
+        before = save(4, ALL_GOLD)
+        choice = {'lines': ['shootingranges'], 'level': 'full'}
+        after, log = A.apply(before, choice)
+        self.assertTrue(log)
+        self.assertEqual(synth.stats_of(after).value('shootingrangechallengesunlocked'), 42)
+        self.assertEqual(A.apply(after, choice), (after, []))
+
+    def test_already_gold_race_challenges_recount_stale_counter(self):
+        before = save(4, ALL_GOLD, race_medal=4, race_counter=10)
+        choice = {'lines': ['racechallenges'], 'level': 'full', 'unverified_ok': True}
+        after, _ = A.apply(before, choice)
+        self.assertEqual(synth.stats_of(after).value(*RACE_COUNTER), 13)
+        self.assertEqual(A.apply(after, choice), (after, []))
+
     def test_counter_level_only_moves_the_counter(self):
         out, _ = A.apply(save(0, NONE), {'lines': ['shootingranges'], 'level': 'counter'})
         st = synth.stats_of(out)

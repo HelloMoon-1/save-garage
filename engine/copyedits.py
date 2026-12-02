@@ -4,7 +4,7 @@
 An edit names a place in its own save: a money row, an ammo row, a stat's row and table indices. The same thing sits
 somewhere else in another save, so each edit is matched by what it is, not where it was:
 
-  * money: the same account or wallet (bank, Family Savings, bed stash, a character's cash), set to the same amount, at
+  * money: the same account or wallet (bank, BuckMe pending, Family Savings, bed stash, a character's cash), set to the same amount, at
     most what that save allows. The bank's extra stacks and the BuckMe limit fix go along only where that save has them.
   * ammo: the same ammo type for the same character, at most its full load in that save. A type the character doesn't
     carry there is left out.
@@ -400,7 +400,9 @@ def count(edits):
     n += len((edits.get('items') or {}).get('add') or [])
     n += sum(len(v) for v in (edits.get('consumables') or {}).values() if isinstance(v, list))
     n += sum(len(v) for v in (edits.get('missingAmmo') or {}).values() if isinstance(v, list))
-    n += sum(len(v) for v in (edits.get('outfits') or {}).values() if isinstance(v, list))
+    n += sum(len(v) if isinstance(v, list) else                                                         # [ids] | 'all', or
+             (len(v.get('add')) if isinstance(v.get('add'), list) else 0) + len(v.get('clear') or [])   # {'add': [ids] | 'all', 'clear': [...]}
+             for v in (edits.get('outfits') or {}).values() if isinstance(v, (list, dict)))
     ga = edits.get('garage') or {}
     n += len(ga.get('add') or []) + len((ga.get('properties') or {}).get('give') or []) + len(ga.get('plates') or [])
     n += sum(len(u.get('add') or []) for u in (ga.get('upgrades') or []) if isinstance(u, dict))

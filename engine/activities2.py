@@ -112,16 +112,15 @@ MINI GOLF LOCATIONS PLAYED 0/2 (minigolf; meaning of coursecompleted inferred)
               (course and story000) and gamesstarted.holes18 (story000) += 1; golfcoursescompleted += 1. Scores and
               the course rewards (Frontier and King Gator outfits) are not given.
 
-DRONE TIME TRIALS COMPLETED 0/42 (drones; completionstate value inferred)
+DRONE TIME TRIALS COMPLETED (drones; one recorded route in the reference save)
   rows        14 venue owners (ambrosia, balsero, buckskinswamp, capri, daltonisland, downtown, draperisland,
               hamlet, millport, moreausawmill, portgellhorn, vicebeach, waningsands, watsonbay): found (bool),
               routescompleted (u8), besttime; per route a/b/c: completionstate (u8), besttime (int64), attempts.
   counters    droneracesfound (u8; text 'Top Fun Drones ~1~ / 14'), droneracesroutescompleted (int32; 'Drone Time
               Trials Completed'); percent totalprogressmade.droneracesroutescompleted = pct(n, 42).
-  evidence    never played. completionstate is the base the stunts use, where 1 = completed (10 game-written stunt
-              completions, 3 = completed with its challenge).
+  evidence    Balsero route A has completionstate 1, attempts 2 and besttime 125538, with one route completed.
   writes      found = true; completionstate = 1 where 0; attempts >= 1; routescompleted per venue and the two
-              story counters += what was newly set. Best times are left at 0.
+              story counters are raised to the recount. Existing best times are preserved.
 
 BRET'S TARGET DECKS 0/15 (bret; counter only)
   rows        <a49f352b>.cs_bret_vogel (per contact: the CONTACTS page 'TARGET DECKS COMPLETED 0 / 15') and
@@ -361,9 +360,12 @@ def _read_shootingranges(st):
     medals = {(c['range'], c['tier']): c['medal'] or 0 for c in courses}
     rec = _medal_counts(medals)
     mism = sorted('%s.%s/%s' % k for k, v in rec.items() if st.value(*k) != v)
+    incomplete = any(st.value(*k) is not None and st.value(*k) < n for k, n in rec.items())
+    incomplete |= any(not c['unlocked'] or not st.value('timescompleted', c['tier'], c['range']) for c in courses)
+    incomplete |= (st.value('shootingrangechallengesunlocked') or 0) < len(courses)
     gold = sum(1 for c in courses if (c['medal'] or 0) >= GOLD)
     return dict(_medal_summary([c['medal'] for c in courses]), items=courses, done=gold, itemsTotal=len(courses),
-                consistent=not mism, counterMismatches=mism[:20], access=range_access(st),
+                needsRepair=incomplete, consistent=not mism, counterMismatches=mism[:20], access=range_access(st),
                 venues=[{'id': v, 'label': lab, 'medals': st.value(TOTAL_MEDALS, 0, v), 'rangesUnlocked': st.value('shootingrangecoursesunlocked', 0, v)}
                         for v, lab in VENUES])
 
@@ -648,7 +650,7 @@ def read(b):
                       'Shooting ranges: highestmedal 0 none, 1 passed, 2 bronze, 3 silver, 4 gold, and the medal and unlock '
                       "counters, as a genuinely completed save holds them; 'full' writes gold, the unlocks and the counters, "
                       'not the scores. Courses at 3 (what 1.36 wrote as gold) read as silver and can be raised to gold.',
-                      'Races, race challenges, pool, mini golf and drones were never played in these saves: '
+                      'One recorded drone route has completionstate 1. For the other inferred activities, '
                       "the counters are what the 100% screen reads; 'full' also writes the per-item rows with inferred "
                       "values (gold = 4 as on the shooting ranges, completed = 1) and needs unverified_ok.",
                       "Bret's target decks: only the counters; the deck progress is not in any save."]}
@@ -690,7 +692,8 @@ def _apply_races(ed, level):
         for base, what in (('raceswon', 'races won'), ('racesplayed', 'races entered'), ('racescompleted', 'races completed'),
                            ('firstplacereached', 'first places')):
             ed.add(base, g, ST, k, '%s: %s' % (lab, what))
-    return _counter(ed, 'races', new_rows), new_rows
+    _raise_to(ed, 'uniqueraceswon', 0, ST, len(RACES), 'Unique races won')
+    return _counter(ed, 'races', 0), new_rows
 
 
 def _raise_to(ed, base, qual, owner, target, label):
@@ -711,8 +714,6 @@ def _apply_racechallenges(ed, level):
         if ed.get('highestmedal', c) < GOLD:
             new += 1
             ed.put('highestmedal', c, ST, GOLD, 'Race challenge %s: gold medal' % (lab or _name(c)))
-    if not new:
-        return ed.get('numgoldmedals', 'racechallenges'), 0
     # the counter is the number of challenges at gold: raised to that recount, so rows an older version left at 3
     # (silver) while counting them gold are not counted twice
     _, lab, (b, q, o), _, _, _ = LINE['racechallenges']
@@ -811,10 +812,9 @@ def _apply_drones(ed, level):
     if level == 'counter':
         new = max(0, LINE['drones'][4] - ed.get('droneracesroutescompleted'))
         return _counter(ed, 'drones', new), new
-    new_routes = new_found = 0
+    new_routes = 0
     for v in DRONE_VENUES:
         if not ed.get('found', 0, v):
-            new_found += 1
             ed.put('found', 0, v, True, 'Top Fun Drones %s: unlocked' % v)
         k = 0
         for r in DRONE_ROUTES:
@@ -823,10 +823,11 @@ def _apply_drones(ed, level):
                 ed.put('completionstate', r, v, 1, 'Drone time trial %s %s: completed' % (v, r))
             if ed.get('attempts', r, v) < 1:
                 ed.put('attempts', r, v, 1, 'Drone time trial %s %s: attempts' % (v, r))
-        ed.add('routescompleted', 0, v, k, 'Top Fun Drones %s: routes completed' % v)
+        _raise_to(ed, 'routescompleted', 0, v, len(DRONE_ROUTES), 'Top Fun Drones %s: routes completed' % v)
         new_routes += k
-    ed.add('droneracesfound', 0, ST, new_found, 'Top Fun Drones unlocked')
-    return _counter(ed, 'drones', new_routes), new_routes
+    _raise_to(ed, 'droneracesfound', 0, ST, len(DRONE_VENUES), 'Top Fun Drones unlocked')
+    _raise_to(ed, 'droneracesroutescompleted', 0, ST, len(DRONE_VENUES) * len(DRONE_ROUTES), 'Drone routes completed')
+    return _counter(ed, 'drones', 0), new_routes
 
 
 def _apply_bret(ed, level):
@@ -919,8 +920,9 @@ def apply(b, choice=None):
     ed = Edit(st)
     log = []
     for k in keys:
+        previous_rows = len(st.changes)
         value, new = _apply_shootingranges(ed, levels[k], only) if k == 'shootingranges' else WRITERS[k](ed, levels[k])
-        if new:
+        if new or len(st.changes) != previous_rows:
             log.append({'what': 'line', 'line': k, 'level': levels[k], 'added': new, 'counter': value, 'of': LINE[k][4],
                         'confidence': LINE[k][5]})
     if not log:

@@ -17,9 +17,23 @@ If this editor helped you, please [star NotHGM’s original Save Garage project]
   <a href="#other-platforms-experimental"><img alt="Platforms: PS5, and Xbox, VIctory and Whiplash (experimental)" src="https://img.shields.io/badge/platforms-PS5%20%7C%20Xbox%20%C2%B7%20VIctory%20%C2%B7%20Whiplash%20%28experimental%29-7d2569?style=flat-square&labelColor=302b50"></a>
   <a href="https://savegarage.dev"><img alt="Website: savegarage.dev" src="https://img.shields.io/badge/website-savegarage.dev-fa2889?style=flat-square&labelColor=302b50"></a>
   <a href="https://savegarage.dev/support"><img alt="Support: leave a tip" src="https://img.shields.io/badge/support-leave%20a%20tip-fd5d62?style=flat-square&labelColor=302b50"></a>
+  <a href="https://discord.gg/7EMQKtMX48"><img alt="Discord: join the community" src="https://img.shields.io/badge/Discord-join%20the%20community-5865F2?style=flat-square&labelColor=302b50&logo=discord&logoColor=white"></a>
 </p>
 
 This editor (formerly MoonSlot) uses its own release channel and signing key. Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage).
+
+<p align="center">
+  <a href="https://savegarage.dev/download"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="https://savegarage.dev/guides"><b>Guides</b></a> &nbsp;·&nbsp;
+  <a href="https://savegarage.dev/faq"><b>FAQ</b></a> &nbsp;·&nbsp;
+  <a href="https://savegarage.dev/support"><b>Support</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/NotHGM/save-garage/issues/new/choose"><b>Report a problem</b></a>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/7EMQKtMX48"><b>Join the official Save Garage Discord</b></a> &nbsp;—&nbsp; ask for help, share
+  saves and findings, and hear about new releases first.
+</p>
 
 Save Garage is a free, open-source editor for **GTA VI story-mode saves**: money, ammo, consumables and guns, stats,
 levels, the 100% checklist and more.
@@ -69,6 +83,36 @@ Short recordings of version 1.37.0, made with a test save. Click one to see it f
   </tr>
 </table>
 
+## See the results in game
+
+Captured on a real PS5, after Save Garage took one save to **100% completion**, maxed its money, filled the garage and
+the compendium, and unlocked every outfit for both characters. Click any shot to see it full size.
+
+<p align="center">
+  <img src="docs/media/100pct-completion.jpg" alt="The game's own Progress and Stats screen reading 100.0% completion: story 100%, optional tasks 100 of 100, gang operations 39 of 39, and every heist category completed" width="88%">
+  <br><b>100% completion</b> on the game's own Stats screen — story, optional tasks, gang operations and every heist category.
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/media/lucia-outfits-clean.gif" alt="Lucia cycling through her saved outfits one after another: police, diver, jumpsuit, officer and dirt-bike gear" width="100%"><br><b>Lucia's saved outfits</b>, dropped straight into her slots.</td>
+    <td width="50%" valign="top"><img src="docs/media/jason-outfits-clean.gif" alt="Jason cycling through his saved outfits one after another: police, costume party, mascot, SWAT, diver and football kit" width="100%"><br><b>Jason's saved outfits</b>, dropped straight into his slots.</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/money-2million.jpg" alt="The in-game HUD showing a bank balance of $2,000,000" width="100%"><br><b>Money maxed</b> — $2,000,000 in the bank.</td>
+    <td width="33%" valign="top"><img src="docs/media/vehicles-compendium.jpg" alt="The vehicle compendium pages filled in" width="100%"><br><b>Vehicle compendium</b> filled in.</td>
+    <td width="33%" valign="top"><img src="docs/media/rhino-tank-ocean-drive.jpg" alt="A Rhino Tank parked on Ocean Drive at the waterfront" width="100%"><br><b>A Rhino Tank</b> parked on Ocean Drive.</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/collectibles-cards-24.jpg" alt="The collectible card screen showing the full set, 24 of 24 found" width="100%"><br><b>Collectible cards</b>, the full set 24/24.</td>
+    <td width="33%" valign="top"><img src="docs/media/activities-72-medals.jpg" alt="Shooting ranges showing every medal earned, 72 of 72 across 6 ranges" width="100%"><br><b>Shooting ranges</b>, every medal (72/72).</td>
+    <td width="33%" valign="top"><img src="docs/media/challenges-complete.jpg" alt="The combat challenges screen with every challenge complete" width="100%"><br><b>Combat challenges</b>, all complete.</td>
+  </tr>
+</table>
+
 ## Contents
 
 - **Using it:** [What you can change](#what-you-can-change) · [Other platforms](#other-platforms-experimental) ·
@@ -77,25 +121,58 @@ Short recordings of version 1.37.0, made with a test save. Click one to see it f
   [Signing in to GarlicSaves](#signing-in-to-garlicsaves) · [Updates](#updates)
 - **Help:** [Good to know](#good-to-know) · [Troubleshooting](#troubleshooting) · [Linux notes](#linux-notes) ·
   [Run from source](#run-from-source)
-- **Project:** [Related](#related) · [Support, contributing and citing](#support-contributing-and-citing) ·
+- **Project:** [Related](#related) · [Community](#community) · [Support, contributing and citing](#support-contributing-and-citing) ·
   [Credits and licence](#credits-and-licence)
 
 ## What you can change
 
+Save Garage is a complete editor for **GTA VI story-mode saves** — the autosave and every manual slot — and most of what
+it does takes a single click. The headline features:
+
+- **Reach 100% game completion in one pass.** The **Completion** tab marks every stunt, discovers every animal, weapon
+  and vehicle in the compendium, finishes challenges, races, ranges, video games and collectibles, reveals the whole
+  map, unlocks the 61 story cheats, and works out the 100% figure the way the game does. A PS5 test with every option in
+  one go made the game's own Stats screen read **100.0% completion**.
+- **Fill your garage from more than 330 vehicles.** The **Garage** editor parks any of the game's cars and bikes, plus
+  the three edition cars, into the free spots of the garages your save owns, up to the game's limit of 40, and a
+  **Discover all** reaches every vehicle in the compendium. Change the **licence plate** of a car already parked in your
+  garage. Nothing is bought and no money is spent.
+- **Unlock all clothing, and the saved outfits.** The **Wardrobe** adds every garment, in every colour, for Lucia and
+  Jason, and **Unlock all clothing for both** picks the lot in one click. An experimental **Saved outfits** option drops
+  ready-made outfits into each character's empty outfit slots (PS5-tested for both: the game lists them and they can be
+  worn).
+- **Max your money.** Set the bank, Family Savings and cash for both characters to what the game allows, with **Make it
+  spendable** to keep it so. An experimental **BuckMe** option pushes money past the tier cap, for players who want to
+  try spendable money beyond what the game normally stores — not yet confirmed spendable on a PS5.
+- **Every weapon, with its finishes and parts.** Add the guns a character doesn't carry yet, each built the way the game
+  builds a gun you buy. An experimental panel then gives a character's guns every finish (camo or kit) and extra part
+  seen in the reference saves, and fills in the weapons compendium.
+- **Set all 54 profile awards, and max every stat.** Mark all 54 profile awards done and set the save progress behind 14
+  of the 55 trophies — the game still decides whether to award a trophy — while **Max all stats** raises every stat that
+  has a limit. Both are experimental.
+- **Stats, trophies, the world and more.** 90 named stats, the trophy counters, the four capacity bars, health and
+  armour, the time of day, a full map reveal across all 889 regions, relationships, skills and character levels — each
+  one labelled by how far it has been tested.
+
+Each area is labelled by how far it has been tested, and you can see it all working on a real PS5 in
+[See the results in game](#see-the-results-in-game). The full breakdown — exactly what each area sets, and how safe it
+is — is in the table below.
+
 | Area | What | Status |
 |---|---|---|
-| **Money** | Bank account, Family Savings and cash for Lucia and Jason. Family Savings goes up to about $2,000,000. The bank goes up to what its own money boxes hold at your point in the story, because shops spend from those: $2,000,000 once BuckMe gives the Premium account. An experimental option goes past them with up to 100 extra $85,000 stacks ($8,500,000 more), but the game may not let you spend that money. Cash goes up to $20,000. | Tested on PS5; the $85,000 stacks are experimental, and a player couldn't spend them (issue #8) |
-| **Ammo** | Every ammo type each character is carrying, named the way the game names it, with one click to refill to a full load (for example 300 assault rifle rounds), the most the game keeps; where the full load isn't known yet (grenades, sticky bombs, RPG and speargun ammo), up to 9,999. Also lists the weapons each character carries, and adds guns a character doesn't have yet: 15 for Lucia plus the grenade and sticky bomb, and 16 for Jason, each with the kit and default parts the game gives a gun you buy. | Ammo tested on PS5: the game keeps up to a full load and cuts larger amounts back to it. Adding guns tested on PS5: they show up in the loadout, as bought guns do |
+| **Money** | Bank account, Family Savings and cash for Lucia and Jason. Family Savings goes up to about $2,000,000. The bank goes up to what its own money boxes hold at your point in the story, because shops spend from those: $2,000,000 once BuckMe gives the Premium account. An experimental option goes past them with up to 100 extra $85,000 stacks ($8,500,000 more), but the game may not let you spend that money. A second experimental option, **BuckMe pending**, adds spendable money past that tier cap through the bank's own pending-deposit queue — the deposits the game is still clearing into checking — kept in one inventory slot and split into ledger chunks that clear as checking room opens up. Cash goes up to $20,000. | Tested on PS5; the $85,000 stacks are experimental, and a player couldn't spend them (issue #8); BuckMe pending deposits are experimental and not tested on a PS5 yet (issue #65) |
+| **Ammo** | Every ammo type each character is carrying, named the way the game names it, with one click to refill to a full load (for example 300 assault rifle rounds), the most the game keeps; where the full load isn't known yet (grenades, sticky bombs, RPG and speargun ammo), up to 9,999. Also lists the weapons each character carries, and adds guns a character doesn't have yet: 15 for Lucia plus the grenade and sticky bomb, and 16 for Jason, each with the kit and default parts the game gives a gun you buy. An experimental panel can also give a character's existing guns every finish (camo or kit) and extra part seen in the reference saves, and fill in the weapons compendium (see [Good to know](#good-to-know)). | Ammo tested on PS5: the game keeps up to a full load and cuts larger amounts back to it. Adding guns tested on PS5: they show up in the loadout, as bought guns do; the finishes, extra parts and compendium discovery are experimental and not tested on a PS5 yet |
 | **Consumables** | On the Ammo tab: fills Lucia's and Jason's Adrenaline, Zombix, Cigarettes and Macizo Cigars to the most a character carries (3, 5, 40 and 3), one at a time with **Max** or all at once with **Max all consumables**. A character who has none of one gets them too, which takes one inventory slot. | Lucia's Adrenaline and Zombix tested on PS5; Jason's consumables, and Lucia's Cigarettes and Macizo Cigars, not tested yet |
-| **Wardrobe and gear** | Adds clothing in every colour, makeup, piercings, hair, tattoos, phone cases and mods, weapons, edition items and weapon parts to Lucia's or Jason's inventory, from a catalogue of every item seen in a save, by category with a search. Nothing a character already has is added again, and nothing is worn or fitted: do that in the game. One click adds everything for a character. Most items were only seen in saves another tool had edited, so the game may drop some; the list says which are from a game-written save. The page counts what the picks add, because the Autosave can only grow so far (2,080,000 bytes). Behind an Experimental switch, **Saved outfits** copies the saved outfits of two finished saves into Lucia's and Jason's empty outfit slots (thanks to slaysohard on Discord for the saves). | Clothing tested on PS5: it shows in the wardrobe once the save loads. Saved outfits (experimental) tested on PS5 for Lucia and Jason: the game lists them and they can be worn. The other items, and whether everything stays after the game saves and loads again, not tested yet |
+| **Wardrobe and gear** | Adds clothing in every colour, makeup, piercings, hair, tattoos, phone cases and mods, weapons, edition items and weapon parts to Lucia's or Jason's inventory, from a catalogue of every item seen in a save, by category with a search. Nothing a character already has is added again, and nothing is worn or fitted: do that in the game. One click adds everything for a character, and **Unlock all clothing for both** picks every garment for Lucia and Jason at once — clothing, accessories and piercings, nothing else. Most items were only seen in saves another tool had edited, so the game may drop some; the list says which are from a game-written save. The page counts what the picks add, because the Autosave can only grow so far (2,080,000 bytes). Behind an Experimental switch, **Saved outfits** copies the saved outfits of two finished saves into Lucia's and Jason's empty outfit slots (thanks to slaysohard on Discord for the saves). | Clothing tested on PS5: it shows in the wardrobe once the save loads. Saved outfits (experimental) tested on PS5 for Lucia and Jason: the game lists them and they can be worn. The other items, and whether everything stays after the game saves and loads again, not tested yet |
 | **Garage** | Parks cars in free spots of the garages the save owns, picked from the game's vehicles, each in a spot you can choose; adds the three edition cars (the GTA+ Elegy, the Ultimate Edition Dominator Buggy and the '55 Stanier); gives garages and properties, with the $0 "Vice City Real Estate" record the game writes for a purchase; and changes the plate of a car parked in your garages. Up to 40 vehicles, as the game allows. Safehouses, impound lots and garages that are never on sale are behind an Experimental switch. Nothing is bought and no money is spent. | A car added with a record tested on PS5: the game delivered it. Changing a parked car's plate tested on PS5. A plate for a car you add isn't working yet: when you call the car with the phone, the game gives it a plate of its own. The other cars, properties and parking spots not tested yet; the properties behind the switch are experimental |
 | **Stats** | 90 stats named the way the game's own stats screens name them: 100% completion, time played, health, stamina and focus overpowers and buffs, distance, money earned, wanted stars, kills, shots fired, vehicles stolen, fish caught and more. Each one has a sensible maximum: the game's own total where there is one (130 stunt jumps, 80 challenges, 8 vaults), otherwise a cap far above a long playthrough. Times stop at 596 hours per character, because the game's clock wraps past about 1,193 hours for both together. | Tested on PS5, except distances and the story and styles percentages; a PS5 showed 9,999 hours as 454, and 596 hours as written |
 | **Trophy counters** | Stunts, challenges, discoverables, collectibles, collectible cards and vaults robbed. | Tested on PS5 |
-| **Completion** | Marks every stunt done (jumps, base jumps, under-the-bridge flights and knife flights), discovers every animal and seen weapon in the compendium and every kind of shop and place on the map, completes challenges by category, adds all 8 gym memberships, completes the meditation spots, marks every robbery location and vault fully hit, records the fencing still missing, completes races, ranges, video games, pool, mini golf, drone trials and Bret's decks, scores all 100 basketball hoops, fills the vehicle compendium to 200 base models and marks every collectible card, luxury watch and identified magazine found (book swaps, magazine styles and cocaine flamingos as experimental options), each with the counters the 100% checklist reads, then works out the 100% figure the way the game does. Shows the game's whole 100% checklist, what each line can be set to, and the new 100% figure before you save. Also unlocks all 61 of the game's story cheats, with an option to use them before the story ends, and lists each one with what it does, its button sequence and whether this save has it. | A save with every option loads and plays on PS5, and the game's 100% screen shows every line as written, the experimental options included; the 100% figure reads about one point higher in the game; gym memberships and map discoveries confirmed in game too. Not checked yet: gold on each shooting-range course, the stunt icons and the Fleeca - Tequesta vault on the map, and the compendium's own pages. Unlocking the cheats isn't tested on our PS5 yet (EizoVoid tested the same edit on a PS5) |
+| **Completion** | Marks every stunt done (jumps, base jumps, under-the-bridge flights and knife flights), discovers every animal and seen weapon in the compendium and every kind of shop and place on the map, completes challenges by category, adds all 8 gym memberships, completes the meditation spots, marks every robbery location and vault fully hit, records the fencing still missing, completes races, ranges, video games, pool, mini golf, drone trials and Bret's decks, scores all 100 basketball hoops, fills the vehicle compendium (base models, with a Discover all that reaches every vehicle — emergency, military, truck, industrial and off-road too, each counted on its own page as an all-cars-discovered save does) and marks every collectible card, luxury watch and identified magazine found (book swaps, magazine styles, cocaine flamingos, the underwater and WAiNK scan targets, Kenton's sets, the other collectibles, and counter-only optional tasks and gang operations as experimental options that make a save read 100% as the 100% reference saves do), each with the counters the 100% checklist reads, then works out the 100% figure the way the game does. Shows the game's whole 100% checklist, what each line can be set to, and the new 100% figure before you save. Also unlocks all 61 of the game's story cheats, with an option to use them before the story ends, and lists each one with what it does, its button sequence and whether this save has it. | A save with every option loads and plays on PS5, and the game's 100% screen shows every line as written, the experimental options included; a PS5 test with every option in one go made the game's Stats read 100.0% completion; gym memberships and map discoveries confirmed in game too. Not checked yet: gold on each shooting-range course, the stunt icons and the Fleeca - Tequesta vault on the map, and the compendium's own pages. Unlocking the cheats isn't tested on our PS5 yet (EizoVoid tested the same edit on a PS5) |
 | **World** | The time of day (the date stays the same), health up to overpowered, and full armour for both characters. Reveals the map: clears the fog of war from all 889 of the map's regions. For Lucia and Jason: fills the special meter, raises the skills (to 60, the most the game itself wrote, to 99, or to a value you pick; never lowered), sets the criminal profile, sets the strength (1 to 5), cardio and focus (1 to 4) levels, sets the health, stamina, melee and focus bars (0 to 100), and gives a character's vest full armour when it has none (the game shows armour only while the vest is worn), and can put the vest on in the save so the armour shows without a wardrobe visit. Sets their relationship within the limits the story allows at that point. | The time of day, health, armour, the vest and the map reveal tested on PS5 (the armour shows once the vest is on), and the four bars; the special meter and putting the vest on in the save not tested yet; skills, criminal profile, levels and relationship are experimental |
 | **All stats** | Every one of the 23,760 stats in the save, searchable, with the game's own wording for the stats it shows and recovered names for most of the rest. Where a real name is still unknown, a plain description of what the stat holds is shown instead, so 99% of the rows in a full-story save read as words. | Can break your save |
 | **Save data** | Every section of the save, with names for 64 of the 82 sections and 610 of the 843 keys. Values that are the ID of a known item, stat, place, mission, news article or social media post show its name or opening words. Any number or true/false value can be changed; text, the story flow, heists, vehicle records and the map's fog stay read-only, and the fields the World tab edits keep to its limits. | Can break your save |
-| **Trophies** | Not editable. The Trophies page in the app explains what a save edit can and can't do for them. | |
+| **Trophies** | The PS5 trophies themselves are not editable. The Trophies page sets the save progress behind 14 of the 55 (checklist lines, stunts, the map, both characters' strength), and can mark all 54 profile awards done, which a 100% completion save holds complete — now on an ordinary played save too, not only the fully complete reference saves the edit was built against. The game decides whether to award a trophy. Strength and the awards haven't been tested on a PS5. | Experimental |
+| **Max all stats** | The Stats tab's Max all stats raises every stat that has a limit to it, never lowers one, and leaves the percentages to the Completion tab. Each value goes through the ordinary stats edit that PS5 tests kept, but the bulk button itself is new. | Experimental |
 | **Languages** | The app in English (the default), Deutsch, Nederlands, Français, Español, Português (Brasil), Italiano, Polski, Русский, العربية (right to left), 日本語, 한국어 and 中文（简体）. Pick one at the top of the page; the choice is remembered. Names from the game stay as the game writes them. The translations were made with the help of AI, not by native speakers, so corrections are welcome as an issue or pull request (`ui/i18n/<language>.json`). | |
 
 Every edit in the app carries one of those labels, so you always know how safe it is. Edits are always applied to
@@ -329,6 +406,13 @@ backups or GarlicSaves sign-in.
   added to it too, as the game does, which can raise STANDARD ISSUE WEAPONS and the 100% figure. Nothing a character
   has is changed, each gun takes a few inventory slots (300 are always left free), and an inventory that already
   breaks one of the game's rules is left alone. Tested on a PS5: the guns show up in the loadout, as guns you buy do.
+- **Finishes, extra parts and discovery (experimental).** Guns a character has can be given every finish (camo or kit)
+  and every extra part the reference saves show for that gun, and the weapons compendium can be filled in with every
+  weapon and finish those saves list as discovered. The data (`engine/gunvariants.py`, hashes only) comes from decrypted
+  game saves through `scripts/gen_gunvariants.py`: about 90 finishes seen under guns, 40 more that the game's text names but
+  no save shows (a separate switch), about 300 extra parts, and recipes for 23 more guns (some as the one-finish shape the
+  game writes for a gun the story gives you, some as a bare weapon row). Written only where the layout matches and read back
+  and checked; not tested on a PS5 yet.
 - **Consumables go up to the most the game has been seen to save.** The save keeps no limit for them, so Save Garage
   writes the highest amounts the game wrote itself, never more: 3 Adrenaline, 5 Zombix, 40 cigarettes (two packs) and
   3 Macizo Cigars, the same for both characters in our own game saves, from the earliest on, and in two finished saves
@@ -439,6 +523,11 @@ signs `SHA256SUMS.txt` with the release key and checks the signature the way the
 - [GTA 6 hash database](https://github.com/NotHGM/gta6-hash-database): every name Save Garage has decoded (stats, items,
   vehicles, missions, save keys) with the evidence for each, plus 2.41 million GTA VI hashes from the community's name
   lists, as searchable text tables.
+
+## Community
+
+Save Garage has an official Discord: a place to ask for help, share saves and findings, and hear about new releases.
+Everyone's welcome — **[discord.gg/7EMQKtMX48](https://discord.gg/7EMQKtMX48)**.
 
 ## Support, contributing and citing
 

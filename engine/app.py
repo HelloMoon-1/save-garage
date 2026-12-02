@@ -35,7 +35,7 @@ elif os.name == 'nt':
     GT_DIR = Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
 else:
     GT_DIR = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'garlic-transfer'
-VERSION = '1.38.3'
+VERSION = '1.42.4'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -61,7 +61,7 @@ CLOSED_PAGE = ('<!doctype html><meta charset="utf-8"><meta name="color-scheme" c
 GTA_TITLES = ['PPSA01547', 'PPSA38500', 'PPSA29660']   # GTA VI title IDs (regions); PPSA29660: GarlicSaves treats it as GTA VI too
 # the World tab's edits: world.py (time, health, armour), player.py (each character and the relationship), levels.py
 # (strength, cardio and focus), growth.py (the four capacity bars), fog.py (the map)
-WORLD_KEYS = ('time', 'health', 'armour', 'lucia', 'jason', 'relationship', 'levels', 'growth', 'fog')
+WORLD_KEYS = ('time', 'health', 'armour', 'lucia', 'jason', 'relationship', 'relationshipForce', 'levels', 'growth', 'fog')
 NOWIN = 0x08000000 if os.name == 'nt' else 0
 PY = sys.executable
 LAST_SEEN = {'t': time.time()}
@@ -105,16 +105,30 @@ G = garlic.Garlic(CFG.get('serverUrl'), DEV_KEY or (ACCOUNT['signin'] or {}).get
 RANKS = service_rank.QueueRanks(G, os.environ.get('GARLIC_QUEUE_COOKIE_FILE') or CFG.get('queueCookieFile'))
 
 
+def _codec_keys():
+    """The GTA VI save keys (data/xbox/keys.json, as the Xbox import feature stores them) the local worker needs for the
+    ASAV<->JSAV codec, so it can do the whole save crypto on this computer, or None when they aren't there."""
+    try:
+        import xboxsave
+        return xboxsave.parse_keys((DATA / 'xbox' / 'keys.json').read_bytes())
+    except Exception:
+        return None
+
+
 def _failover_backend():
-    """The backend that serves transfer keys when GarlicSaves is rate limited, busy or too slow. In order:
-    a worker console on the user's own network (config.json "worker": host/keyPort/jobPort), else Save Garage's own relay
-    at savegarage.dev when this is an official build (it carries a signing token; a source build or fork has none and
-    gets None). GarlicSaves stays primary; this only steps in. Keys only — no save or account ID ever goes to it."""
+    """The backend that steps in when GarlicSaves is rate limited, busy or too slow. In order: a worker console on the
+    user's own network (config.json "worker": host/keyPort/jobPort), else Save Garage's own relay at savegarage.dev when
+    this is an official build (it carries a signing token; a source build or fork has none and gets None). GarlicSaves
+    stays primary; this only steps in. The relay is keys only, and nothing of a save ever goes to it. The local worker,
+    on the user's own console, also does the save crypto when this is an official build and the codec keys are present;
+    with no keys or token it still serves transfer keys, and the crypto stays with GarlicSaves."""
     w = CFG.get('worker') if isinstance(CFG, dict) else None
     if isinstance(w, dict) and w.get('host'):
         try:
-            import localworker
-            return localworker.LocalWorker(w['host'], w.get('keyPort', localworker.KEY_PORT), w.get('jobPort', localworker.JOB_PORT))
+            import localworker, relayworker
+            keys = _codec_keys() if relayworker.load_token() else None      # the codec only in official builds
+            return localworker.LocalWorker(w['host'], w.get('keyPort', localworker.KEY_PORT),
+                                           w.get('jobPort', localworker.JOB_PORT), keys=keys)
         except Exception:
             return None
     try:
@@ -126,6 +140,18 @@ def _failover_backend():
 
 
 LOCAL_WORKER = _failover_backend()
+# GarlicSaves stays the primary for the save crypto. A local worker that can run the codec (official build, codec keys,
+# own console) is a fallback for decrypt/encrypt/resign when GarlicSaves is busy, down or unreachable; otherwise W is G,
+# byte for byte the same as before.
+_CRYPTO_FALLBACK = LOCAL_WORKER if getattr(LOCAL_WORKER, 'keys', None) is not None else None
+W = garlic.FailoverGarlic(G, _CRYPTO_FALLBACK) if _CRYPTO_FALLBACK is not None else G
+
+
+def backend_reachable():
+    """Whether a download or a decrypt can go ahead: GarlicSaves is reachable, or a worker on the user's own console
+    can do the whole flow (its transfer keys and its crypto) in its place. Without a crypto-capable worker this is just
+    G.reachable(), so a GarlicSaves outage blocks exactly as before."""
+    return G.reachable() or (_CRYPTO_FALLBACK is not None and _CRYPTO_FALLBACK.reachable())
 
 
 def write_private(path, text):
@@ -666,8 +692,11 @@ def failover_state():
         return None
     r = RELAY['r']
     kind = 'relay' if getattr(LOCAL_WORKER, 'SERVICE', '') == 'the Save Garage relay' else 'worker'
-    return {'worker': True, 'kind': kind, 'localKeys': getattr(r, 'local_keys', 0) if r else 0,
-            'garlic': garlic_health(), 'host': (CFG.get('worker') or {}).get('host') if kind == 'worker' else None}
+    out = {'worker': True, 'kind': kind, 'localKeys': getattr(r, 'local_keys', 0) if r else 0,
+           'garlic': garlic_health(), 'host': (CFG.get('worker') or {}).get('host') if kind == 'worker' else None}
+    if isinstance(W, garlic.FailoverGarlic):            # decrypt/encrypt/resign the worker did because GarlicSaves couldn't
+        out['saveJobs'] = dict(W.failovers)
+    return out
 
 
 # ---------------- steps ----------------
@@ -979,7 +1008,49 @@ def inner_name(name):
 
 
 def damaged(name, top):
-    return None if garlic.valid_decrypted_slot(top, name) else 'unreadable decrypted save'
+    """Why a decrypted slot folder isn't a readable save copy, or None. GarlicSaves has sent back a damaged copy now and
+    then (issue #11: the slot's save file replaced by a 450 KB file starting with ASAV and its chives.dat missing), while
+    the same image decrypted fine before and after."""
+    if garlic.valid_decrypted_slot(top, name):
+        return None
+    f = top / inner_name(name)
+    if not f.is_file():
+        return 'no %s in it' % inner_name(name)
+    if not (top / 'sce_sys' / 'param.sfo').is_file():
+        return 'no param.sfo in it'
+    with open(f, 'rb') as fh:
+        head = fh.read(4)
+    if head != b'JSAV':
+        return 'its save file starts with %r, not JSAV' % head
+    return 'invalid save index or param.sfo'
+
+
+class Unreadable(Exception):
+    """A story slot that can't be read: why is 'damaged' (GarlicSaves kept sending back a copy that isn't a save) or
+    'layout' (a save, but not laid out the way Save Garage knows)."""
+
+    def __init__(self, name, why, detail=''):
+        super().__init__('%s: %s %s' % (name, why, detail))
+        self.why = why
+
+
+
+def load_slot(sess, name, enc_path):
+    """Decrypt one save slot and read its balances. A damaged copy is asked for again, up to DECRYPT_TRIES decrypts in all;
+    raises Unreadable when the slot still can't be read."""
+    dec_root = sess / 'dec'
+    for n in range(1, DECRYPT_TRIES + 1):
+        top = Path(W.decrypt(str(enc_path), str(dec_root), on_status=lambda s: log('decrypt %s: %s' % (name, s))))
+        problem = damaged(name, top)
+        if not problem:
+            try:
+                return read_slot(name, top)
+            except Exception as e:              # a JSAV copy laid out in a way the reader doesn't know
+                raise Unreadable(name, 'layout', repr(e))
+        log('decrypt %s: GarlicSaves sent back a damaged copy (%s)%s' % (name, problem, '; asking again' if n < DECRYPT_TRIES else ''))
+        if top.parent == dec_root and top.is_dir():
+            shutil.rmtree(top)              # so the next copy isn't mixed with this one's files
+    raise Unreadable(name, 'damaged')
 
 
 def skipped_slot(sess, name, why):
@@ -1096,7 +1167,7 @@ def copy_to_user(sess, lib, entry_id, target):
             pass
         for attempt in range(RESIGN_TRIES + 1):
             try:
-                G.resign(str(src), account, str(dest), on_status=lambda s, n=src.name: log('resign %s: %s' % (n, s)))
+                W.resign(str(src), account, str(dest), on_status=lambda s, n=src.name: log('resign %s: %s' % (n, s)))
                 break
             except garlic.RateLimited as e:
                 if attempt == RESIGN_TRIES:
@@ -1118,7 +1189,7 @@ def copy_to_user(sess, lib, entry_id, target):
         created = [src for src, _ in fresh]
         probe = min((d for d in created if SLOT_RE.fullmatch(d.name)), key=lambda d: d.stat().st_size, default=created[0])
         stage('resign_check')
-        top = Path(G.decrypt(str(probe), str(work / 'check'), on_status=lambda s: log('check %s: %s' % (probe.name, s))))
+        top = Path(W.decrypt(str(probe), str(work / 'check'), on_status=lambda s: log('check %s: %s' % (probe.name, s))))
         got = sfo_fields(top / 'sce_sys' / 'param.sfo').get('_account')
         if got != account:
             raise Fail('resign_failed', 'the copy is still signed for another account')
@@ -1667,7 +1738,7 @@ def _decrypt_download(sess, lib, entry_id, owner, uname, title, imgs, reuse_sour
 
 def job_retry_decrypt():
     """Retry GarlicSaves decryption on the latest already-downloaded session without reconnecting to the PS5."""
-    if not G.reachable():
+    if not backend_reachable():
         raise Fail('garlic_unreachable')
     p = _pending_decrypt()
     if not p:
@@ -1924,7 +1995,7 @@ def job_download(reuse=False):
     c = STATE['console']
     if not STATE['paired']:
         raise Fail('not_paired')
-    if not G.reachable():
+    if not backend_reachable():
         raise Fail('garlic_unreachable')
     timestamp = time.time()
     while True:
@@ -2309,7 +2380,8 @@ def encrypt_and_import(sess, slot, mod, manual_retry=False):
 
     with service_slot(slot['file']) as report:
         try:
-            out = G.encrypt(str(z), slot['account'], str(enc / slot['file']), on_status=report,
+            client = W if _CRYPTO_FALLBACK is not None else G
+            out = client.encrypt(str(z), slot['account'], str(enc / slot['file']), on_status=report,
                             on_job=accepted, job_id=jid, manual_retry=manual_retry)
         except garlic.SaveJobEnded:
             receipt.unlink(missing_ok=True)
@@ -2798,7 +2870,102 @@ def upload_lines(stream, deadline):
         yield line
 
 
-def job_upload(target=None, ipv4=False, global_ipv6=False):
+def b2_request_type(line):
+    """If line is dt_source's "[data] body (8 bytes): ..." for a 0xB2 request, return its little-endian u32 file_type
+    (1 = transfer catalogue metadata.db, 2 = save files, 3 = save file headers only); else None."""
+    m = re.match(r'\[data\] body \(\d+ bytes\): ([0-9a-fA-F]{8,})$', line.strip())
+    if not m:
+        return None
+    try:
+        return struct.unpack_from('<I', bytes.fromhex(m[1][:8]), 0)[0]
+    except (ValueError, struct.error):
+        return None
+
+
+def prepare_overwrite_upload(meta_db, manifest_path, now=None):
+    """Experimental overwrite test: update the temporary upload catalogue and GFP5 file headers so the outgoing save
+    carries a non-future timestamp strictly newer than the console's existing save, clears PS Plus cloud auto-sync
+    flags, and assigns a fresh source device ID. Leaves the downloaded library's metadata.db and manifests untouched."""
+    now_ts = int(time.time() if now is None else now)
+    meta_db = Path(meta_db)
+    manifest_path = Path(manifest_path)
+    doc = json.loads(manifest_path.read_text('utf-8'))
+
+    old_times = []
+    db = sqlite3.connect(str(meta_db))
+    try:
+        for (ts,) in db.execute('SELECT last_modified_time FROM users_savedata_tbl'):
+            if isinstance(ts, int) and savetimes.EARLIEST <= ts < savetimes.LATEST:
+                old_times.append(ts)
+    finally:
+        db.close()
+
+    for entry in doc.values():
+        if not isinstance(entry, dict):
+            continue
+        for item in entry.get('files') or ():
+            hdr_hex = item.get('header')
+            if not isinstance(hdr_hex, str):
+                continue
+            try:
+                hdr = bytes.fromhex(hdr_hex)
+            except ValueError:
+                continue
+            if len(hdr) == savetimes.HEADER_SIZE and struct.unpack_from('<I', hdr, 0)[0] == savetimes.HEADER_MAGIC:
+                t = struct.unpack_from('<Q', hdr, savetimes.HEADER_MTIME)[0]
+                if savetimes.EARLIEST <= t < savetimes.LATEST:
+                    old_times.append(t)
+
+    old_max = max(old_times) if old_times else 0
+    # Stay strictly newer than the console's save without jumping into the future (+3600 caused PS5 Data Transfer
+    # to reject the catalogue on live hardware). Only step +1s past old_max if the PC clock trails the console's.
+    new_ts = now_ts if now_ts > old_max else old_max + 1
+    if new_ts >= savetimes.LATEST:
+        new_ts = savetimes.LATEST - 1
+
+    db = sqlite3.connect(str(meta_db))
+    try:
+        db.execute('PRAGMA journal_mode = DELETE')
+        db.execute(
+            'UPDATE users_savedata_tbl SET last_modified_time = ?, already_exists = 0, upload_setting = 0',
+            (new_ts,),
+        )
+        db.execute('UPDATE user_info_tbl SET savedata_auto_upload = 0, savedata_auto_sync = 0')
+        db.execute('UPDATE device_info_tbl SET device_id = ?', (secrets.token_hex(16),))
+        db.commit()
+    finally:
+        db.close()
+
+    updated_headers = 0
+    for entry in doc.values():
+        if not isinstance(entry, dict):
+            continue
+        for item in entry.get('files') or ():
+            hdr_hex = item.get('header')
+            if not isinstance(hdr_hex, str):
+                continue
+            try:
+                hdr = bytearray.fromhex(hdr_hex)
+            except ValueError:
+                continue
+            if len(hdr) != savetimes.HEADER_SIZE or struct.unpack_from('<I', hdr, 0)[0] != savetimes.HEADER_MAGIC:
+                continue
+            struct.pack_into('<Q', hdr, savetimes.HEADER_MTIME, new_ts)
+            # Also advance adjacent stat timestamps (atime at 0xC0, ctime at 0xE0) only when they already hold a Unix time
+            for off in (0xC0, 0xE0):
+                t = struct.unpack_from('<Q', hdr, off)[0]
+                if savetimes.EARLIEST <= t < savetimes.LATEST:
+                    struct.pack_into('<Q', hdr, off, new_ts)
+            item['header'] = hdr.hex()
+            updated_headers += 1
+
+    tmp = manifest_path.with_name(manifest_path.name + '.overwrite.tmp')
+    tmp.write_text(json.dumps(doc, indent=2) + '\n', 'utf-8')
+    os.replace(tmp, manifest_path)
+    return old_max or None, new_ts, updated_headers
+
+
+def job_upload(target=None, ipv4=False, global_ipv6=False, overwrite=False):
     """Send the session's saves back to the PS5: to the account they came from, or, with target (another user on this PS5,
     an 8-hex user ID), as that account's saves, signed for it first (copy_to_user)."""
     c = STATE['console']; sess = Path(STATE['session']); lib = sess / 'lib'; up = sess / 'upload'; up.mkdir(exist_ok=True)
@@ -2816,6 +2983,12 @@ def job_upload(target=None, ipv4=False, global_ipv6=False):
     run_tool(['poc.dt_metadata', '--output', str(up / 'generated-metadata.db'), '--user-id', user['id'], '--assets', str(lib),
               '--user-name', user['name'], '--manifest-output', str(up / 'generated-upload-manifest.json'),
               '--source', str(lib / 'Transfer-Metadata' / 'metadata.db'), '--entry-id', str(entry_id), *excludes])
+    if overwrite:
+        old_ts, new_ts, hdr_count = prepare_overwrite_upload(
+            up / 'generated-metadata.db', up / 'generated-upload-manifest.json'
+        )
+        log('Replace without deleting is on (Experimental): stamped current time %s (was %s), cleared auto-sync flags, and updated %d file headers with a fresh source device ID.'
+            % (savetimes.iso(new_ts) or str(new_ts), savetimes.iso(old_ts) or 'none', hdr_count))
     manifest = json.loads((up / 'generated-upload-manifest.json').read_text('utf-8'))
     expected = {(str(key), row['path']): int(row['size']) for key, entry in manifest.items() for row in entry['files']}
     total = len(expected)
@@ -2850,8 +3023,23 @@ def job_upload(target=None, ipv4=False, global_ipv6=False):
     unsupported = False
     disconnects = 0
     searched = False
+    pending_b2 = False
+    catalogue_sent = False
+    stat_seen = False
+    transfer_logged = False
     for line in upload_lines(p.stdout, lambda: drain_until):
         line = line.rstrip(); low = line.lower()
+        if low.startswith('[data] cmd='):
+            pending_b2 = low.startswith('[data] cmd=0xb2 ')
+        elif pending_b2 and low.startswith('[data] body ('):
+            pending_b2 = False
+            ftype = b2_request_type(line)
+            if ftype == 1 and not catalogue_sent:
+                catalogue_sent = True
+                log('The PS5 downloaded the transfer catalogue.')
+            elif ftype == 3 and not stat_seen:
+                stat_seen = True
+                log('The PS5 requested save file headers before transferring.')
         if low.startswith(UNSUPPORTED_REQUEST):
             # a note for the hint of a close before any file. The source ends the control connection after a request it
             # doesn't support, so the PS5 closes on a new one: the note waits for that close, or goes with a file.
@@ -2902,12 +3090,24 @@ def job_upload(target=None, ipv4=False, global_ipv6=False):
                 files, finished, closed = 0, False, False
                 with LOCK:
                     JOB['progress'] = {'files': 0, 'total': total}
+            pending_b2 = False
+            catalogue_sent = False
+            stat_seen = False
+            transfer_logged = False
             drain_until = None
             if disconnects < 2:
                 stage('console_connected', hint=None)
         elif 'gfp5 id=' in low and ' path=' in low and files == 0:
-            unsupported = False
-            stage('transferring', hint=None, keyBusy=False)
+            if ' type=3 ' in low:
+                if not stat_seen:
+                    stat_seen = True
+                    log('The PS5 requested save file headers before transferring.')
+            else:
+                if overwrite and not transfer_logged:
+                    transfer_logged = True
+                    log('The PS5 accepted the catalogue and started transferring save files.')
+                unsupported = False
+                stage('transferring', hint=None, keyBusy=False)
         elif drain_until is not None and '[data] gfp5 chunk' in low:
             drain_until = time.monotonic() + UPLOAD_RECEIPT_WAIT
         elif 'gfp5 file complete' in low:
@@ -2942,8 +3142,16 @@ def job_upload(target=None, ipv4=False, global_ipv6=False):
                 with LOCK:
                     network_hint = isinstance(JOB.get('hint'), dict)
                 if not network_hint:
-                    stage('waiting_console', hint='upload_no_files_unsupported' if unsupported else 'upload_no_files_yet')
-                    log('Control session ended before the first file completed (0 of %d).' % total)
+                    if overwrite and not unsupported and (catalogue_sent or stat_seen):
+                        hint_code = 'upload_overwrite_rejected'
+                        if stat_seen:
+                            log('Replace without deleting: the PS5 read the catalogue and save headers, then stopped before transferring files (0 of %d).' % total)
+                        else:
+                            log('Replace without deleting: the PS5 downloaded the catalogue and stopped without requesting save files (0 of %d).' % total)
+                    else:
+                        hint_code = 'upload_no_files_unsupported' if unsupported else 'upload_no_files_yet'
+                        log('Control session ended before the first file completed (0 of %d).' % total)
+                    stage('waiting_console', hint=hint_code)
                 unsupported = False             # it was this close's: a later attempt starts without it
         elif 'address already in use' in low or 'winerror 10048' in low:
             raise Fail('port_in_use', line)
@@ -3804,7 +4012,11 @@ class H(BaseHTTPRequestHandler):
         f = (base / (rel or 'index.html')).resolve()
         if base.resolve() not in f.parents or not f.is_file():
             return self._send(404, {'error': 'not_found'})
-        self._send(200, raw=f.read_bytes(), ctype=(mimetypes.guess_type(str(f))[0] or 'application/octet-stream') + ('; charset=utf-8' if f.suffix in ('.html', '.js', '.css') else ''))
+        data = f.read_bytes()
+        if f.name == 'index.html':      # version the script and stylesheet URLs so an update is never served from a stale
+            data = re.sub(rb'(src|href)="([^"?]+\.(?:js|css))"',           # browser cache (some WebViews keep app.js past no-store)
+                          rb'\1="\2?v=' + VERSION.encode() + rb'"', data)
+        self._send(200, raw=data, ctype=(mimetypes.guess_type(str(f))[0] or 'application/octet-stream') + ('; charset=utf-8' if f.suffix in ('.html', '.js', '.css') else ''))
 
     def do_POST(self):
         if not self._local_only():
@@ -4073,7 +4285,8 @@ class H(BaseHTTPRequestHandler):
                     raise Fail('nothing_to_upload')
                 ipv4 = isinstance(body, dict) and body.get('ipv4') is True     # IPv4 send-back (issue #48)
                 global_ipv6 = isinstance(body, dict) and body.get('globalIpv6') is True  # global IPv6 send-back (issue #56)
-                return self._send(200, {'job': start_job('upload', lambda: job_upload(to, ipv4, global_ipv6))})
+                overwrite = isinstance(body, dict) and body.get('overwrite') is True     # experimental overwrite-without-deleting test
+                return self._send(200, {'job': start_job('upload', lambda: job_upload(to, ipv4, global_ipv6, overwrite))})
             self._send(404, {'error': 'not_found'})
         except Fail as e:
             self._send(409, {'error': e.code, 'detail': str(e.detail)})
