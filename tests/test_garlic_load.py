@@ -87,6 +87,24 @@ class Derive(unittest.TestCase):
             out = e
         return out, fake, seen, time.monotonic() - t0
 
+    def test_completed_job_retries_only_the_result_after_a_temporary_response(self):
+        for status in (408, 425, 503, 202):
+            with self.subTest(status=status):
+                calls = []
+                def request(args, **kwargs):
+                    if args[:2] == ['-X', 'POST']:
+                        calls.append('submit')
+                        return ok({'job_id': 'existing'})
+                    if args[-1].endswith('/result'):
+                        calls.append('result')
+                        return ok(KEYS) if calls.count('result') == 2 else ok({'status': 'pending'}, status)
+                    calls.append('status')
+                    return ok({'status': 'done'})
+                self.g._curl = request
+                result = self.g.derive('00' * 16, '11' * 16, timeout=1)
+                self.assertEqual(result, bytes.fromhex(''.join(KEYS.values())))
+                self.assertEqual(calls, ['submit', 'status', 'result', 'result'])
+
     def test_keys_that_come_quickly_take_one_job(self):
         out, fake, seen, secs = self.derive(after(0.05))
         self.assertEqual(out, bytes.fromhex(KEYS['key1'] + KEYS['key2'] + KEYS['nonce1'] + KEYS['nonce2']))

@@ -858,7 +858,7 @@ class Garlic:
                     r['status'], r['since'] = status, now
                 if status == 'running' and r['running'] is None:
                     r['running'] = now
-                elif status == 'queued':        # back in the queue (a worker failed it and GarlicSaves gave it to another)
+                elif status in ('queued', 'done'):  # no worker is still running this job
                     r['running'] = None
             if on_status:
                 on_status(n, status, retry_after)
@@ -880,16 +880,21 @@ class Garlic:
                 if on_job:
                     on_job(n, jid)
                 tell(n, j.get('status') if j.get('status') in self.STATUSES else 'queued')
+                ready = False
                 while not stop.wait(self.POLL):
                     if cancelled():
                         return
                     try:
-                        s = check([self.server + '/api/v1/jobs/' + jid]).get('status')
-                        if s == 'done':
-                            tell(n, s)
+                        if not ready:
+                            s = check([self.server + '/api/v1/jobs/' + jid]).get('status')
+                            ready = s == 'done'
+                        if ready:
+                            tell(n, 'done')
                             if cancelled():     # the derivation has ended meanwhile: nobody takes these keys
                                 return
                             r = check([self.server + '/api/v1/jobs/%s/result' % jid])
+                            if isinstance(r, dict) and r.get('status') in ('pending', 'queued', 'running') and 'key1' not in r:
+                                continue
                             out = bytes.fromhex(r['key1'] + r['key2'] + r['nonce1'] + r['nonce2'])
                             if len(out) != 40:
                                 raise GarlicError('derive: keys of the wrong length')
@@ -897,7 +902,7 @@ class Garlic:
                                 result.setdefault('v', out)
                             done.set()
                             return
-                    except (Unavailable, NetworkError):     # no answer this time: the job goes on, ask again
+                    except (Unavailable, TemporaryServiceError):  # no answer this time: the job goes on, ask again
                         tell(n, 'network')
                         continue
                     if s in self.STATUSES:
