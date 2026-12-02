@@ -1,4 +1,5 @@
 {
+"Use Japan if the receiving account’s region is missing": "接收账号为日服：缺少地区记录时使用日本（仅本次回传）",
 "Complete individual results": "补全逐项成绩",
 "Writes individual results and counters. In-game rewards need testing.": "写入每项成绩并更新总数，游戏内奖励仍需实测。",
 "Unassigned": "未指定",

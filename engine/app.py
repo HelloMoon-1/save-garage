@@ -35,7 +35,7 @@ elif os.name == 'nt':
     GT_DIR = Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
 else:
     GT_DIR = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'garlic-transfer'
-VERSION = '1.42.6'
+VERSION = '1.42.7'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -306,6 +306,7 @@ def relay():
 def vendor_env(extra=None):
     e = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1', DT_ORACLE_REPLY_WAIT=str(KEY_WAIT))
     e.pop(garlic.DEV_KEY_ENV, None)             # the tools get their keys from the relay, never a worker key
+    e.pop('DT_JP_ACCOUNT_USER', None)
     e.update(extra or {})
     return e
 
@@ -425,9 +426,10 @@ def account_registry(sess, user_id):
     others = sorted((p for root in roots for p in root.glob('*/' + name.as_posix())), key=lambda p: p.parents[2].name, reverse=True)
     for path in [Path(sess) / name] + others:
         try:
-            if json.loads(path.read_text('utf-8')).get(str(user_id).lower()):
+            entry = json.loads(path.read_text('utf-8')).get(str(user_id).lower(), {})
+            if re.fullmatch(rb'[A-Za-z]{2}\x00', bytes.fromhex(entry.get('0x8c0', ''))):
                 return path
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             continue
     return None
 
@@ -2964,7 +2966,7 @@ def prepare_overwrite_upload(meta_db, manifest_path, now=None):
     return old_max or None, new_ts, updated_headers
 
 
-def job_upload(target=None, ipv4=False, global_ipv6=False, overwrite=False):
+def job_upload(target=None, ipv4=False, global_ipv6=False, overwrite=False, japanese_account=False):
     """Send the session's saves back to the PS5: to the account they came from, or, with target (another user on this PS5,
     an 8-hex user ID), as that account's saves, signed for it first (copy_to_user)."""
     c = STATE['console']; sess = Path(STATE['session']); lib = sess / 'lib'; up = sess / 'upload'; up.mkdir(exist_ok=True)
@@ -3000,6 +3002,8 @@ def job_upload(target=None, ipv4=False, global_ipv6=False, overwrite=False):
            'DT_ORACLE_HOST': '127.0.0.1', 'DT_ORACLE_PORT': str(relay().port), 'DT_SYSTEM_VERSION': c['firmware']}
     if MAC:     # a Mac on Wi-Fi often misses the console's search broadcast, so the source announces itself
         env['DT_CONSOLE_IP'] = c['host']
+    if japanese_account:
+        env['DT_JP_ACCOUNT_USER'] = user['id'].lower()
     registry = account_registry(sess, user['id'])
     if registry:                # a PS5 that takes only accounts from Japan asks for one of them (issue #43)
         env['DT_USER_REGISTRY'] = str(registry)
@@ -4285,7 +4289,8 @@ class H(BaseHTTPRequestHandler):
                 ipv4 = isinstance(body, dict) and body.get('ipv4') is True     # IPv4 send-back (issue #48)
                 global_ipv6 = isinstance(body, dict) and body.get('globalIpv6') is True  # global IPv6 send-back (issue #56)
                 overwrite = isinstance(body, dict) and body.get('overwrite') is True     # experimental overwrite-without-deleting test
-                return self._send(200, {'job': start_job('upload', lambda: job_upload(to, ipv4, global_ipv6, overwrite))})
+                japanese_account = isinstance(body, dict) and body.get('japaneseAccount') is True
+                return self._send(200, {'job': start_job('upload', lambda: job_upload(to, ipv4, global_ipv6, overwrite, japanese_account))})
             self._send(404, {'error': 'not_found'})
         except Fail as e:
             self._send(409, {'error': e.code, 'detail': str(e.detail)})

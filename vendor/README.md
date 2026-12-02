@@ -39,7 +39,7 @@ Changes made for Save Garage:
   and keeps the values it gives in `Transfer-Metadata/user-registry.json`. The source answers `0x8c0` with that user's
   value from there, or from the file `DT_USER_REGISTRY` names. When the save's own download has no value for the user,
   the app names the newest download from that PS5 that has one, since a save deleted from the PS5 can't be downloaded
-  again. Every other key gets the same answer as before, and so does `0x8c0` without a value.
+  again. If the receiving account is Japanese and no saved region exists, the user can select Japan for that transfer (fork issue #7).
 - `dt_backend.py` (from GarlicTransfer PR #51, commit `05f14835`): after Data Transfer approval, `open_data_channel()`
   tries the selected host and then the console's IPv4 address on port 1005, retrying for up to 120 seconds while the
   console finishes preparing instead of failing immediately with `ConnectionRefusedError`.

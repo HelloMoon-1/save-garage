@@ -419,6 +419,11 @@ def user_registry_value(body, sub):
             value = row[0].encode() + b"\0"
     elif (key, value_type) in DOWNLOADED_REGISTRY:
         value = downloaded_registry_value(user_id, key)
+        if key == 0x8C0 and not (len(value) == 3 and value[:2].isalpha() and value[2] == 0):
+            value = b""
+            if os.environ.get("DT_JP_ACCOUNT_USER") == f"{user_id:08x}":
+                print("[compat] Using the selected Japanese account region for this transfer.", flush=True)
+                return b"jp\0"[:size].ljust(size, b"\0")
         if value:
             print(f"[data] registry value for user={user_id:#x} key={key:#x} type={value_type} from the download",
                   flush=True)

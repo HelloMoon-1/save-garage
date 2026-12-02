@@ -74,6 +74,14 @@ class UserRegistryValueTests(unittest.TestCase):
         self.assertNotIn('no registry value', out)
         self.assertEqual(self.answer(request(SECOND, 0x8C0))[0], b'gb\0')
 
+    def test_explicit_japanese_fallback_only_for_missing_region_of_selected_user(self):
+        with patch.dict(os.environ, DT_JP_ACCOUNT_USER=f"{FIRST:08x}"):
+            self.assertEqual(self.answer(request(FIRST, 0x8C0))[0], b'jp\0')
+            self.assertEqual(self.answer(request(SECOND, 0x8C0))[0], bytes(3))
+            self.assertEqual(self.answer(request(FIRST, 0x8C1))[0], bytes(3))
+            write_registry(self.root, {f"{FIRST:08x}": {"0x8c0": "676200"}})
+            self.assertEqual(self.answer(request(FIRST, 0x8C0))[0], b'gb\0')
+
     def test_0x8c0_fits_the_size_the_ps5_asks_for(self):
         write_registry(self.root, {'10000001': {'0x8c0': b'jp\0'.hex()}})
         self.assertEqual(self.answer(request(FIRST, 0x8C0, size=8))[0], b'jp' + bytes(6))
@@ -115,7 +123,7 @@ class UserRegistryValueTests(unittest.TestCase):
         self.assertEqual(self.answer(request(FIRST, 0x8C0))[0], bytes(3))
 
 
-def send_back(test, session, lines, user_id='10000001'):
+def send_back(test, session, lines, user_id='10000001', japanese_account=False):
     """job_upload on a session folder, with the transfer tool's output replaced by lines. Returns its spawn and log."""
     import app
     with ExitStack() as stack:
@@ -132,7 +140,7 @@ def send_back(test, session, lines, user_id='10000001'):
         log = stack.enter_context(patch.object(app, 'log'))
         spawn = stack.enter_context(patch.object(app, 'spawn', return_value=SimpleNamespace(stdout=lines)))
         with test.assertRaises(app.Fail):
-            app.job_upload()
+            app.job_upload(japanese_account=japanese_account)
     return spawn, log
 
 
@@ -172,6 +180,16 @@ class SendBackRegistryTests(unittest.TestCase):
         self.assertEqual(self.app.account_registry(older, '10000001'), self.registry(older))
         self.assertEqual(self.app.account_registry(before, '10000002'), self.registry(other_user))
         self.assertIsNone(self.app.account_registry(before, '10000003'))
+
+    def test_empty_region_uses_previous_matching_session(self):
+        good = self.session('20261201-090000', {'10000001': {'0x8c0': '676200'}})
+        empty = self.session('20261202-090000', {'10000001': {'0x8c0': '000000'}})
+        self.assertEqual(self.app.account_registry(empty, '10000001'), self.registry(good))
+
+    def test_send_back_limits_manual_region_to_target_user(self):
+        before = self.session('20261130-180000')
+        spawn, _ = send_back(self, before, ['[cmd] response complete cmd=0x94'], japanese_account=True)
+        self.assertEqual(spawn.call_args.kwargs['env']['DT_JP_ACCOUNT_USER'], '10000001')
 
     def test_send_back_names_the_file_for_the_transfer_tool(self):
         before = self.session('20261130-180000')
