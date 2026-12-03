@@ -2126,13 +2126,13 @@
     const pic = w
       ? `<button type="button" class="pic pic-btn" data-act="art-preview" data-kind="weapon" data-src="art/weapons/${esc(w[1])}" data-title="${esc(g.label)}" data-sub="${esc(g.kind || '')}" aria-label="${esc(T(`Preview ${g.label}`))}">${weaponPic(g.name, g.label)}</button>`
       : `<span class="pic is-fallback">${weaponPic(g.name, g.label)}</span>`;
-    return `<li>${pic}<span class="nm">${esc(g.label)}</span>${g.kind ? `<span class="kind">${esc(g.kind)}</span>` : ''}</li>`;
+    return `<li>${pic}<span class="nm" data-no-i18n>${esc(g.label)}</span>${g.kind ? `<span class="kind" data-no-i18n>${esc(g.kind)}</span>` : ''}</li>`;
   };
   const gunItem = (who, g, on, mode = 'verified') => {
     const w = weaponArt(g.name, g.label);
     const zoom = w ? `<button type="button" class="pic-zoom" data-act="art-preview" data-kind="weapon" data-src="art/weapons/${esc(w[1])}" data-title="${esc(g.label)}" data-sub="${esc(g.kind || '')}" title="Preview" aria-label="${esc(T(`Preview ${g.label}`))}">${ic('zoom')}</button>` : '';
     return `<li class="${on ? 'on' : ''}">${zoom}<label><input type="checkbox" data-gun="${who}" data-gun-mode="${mode}" data-id="${esc(g.id)}" ${on ? 'checked' : ''}>
-    <span class="pic${w ? '' : ' is-fallback'}">${weaponPic(g.name, g.label)}</span><span class="nm">${esc(g.label)}</span><span class="kind">${esc([g.kind, g.ammo ? `×${nf.format(g.ammo)}` : '', mode === 'copy' && g.parts ? `${nf.format(g.parts)} ${g.parts === 1 ? 'part' : 'parts'}` : ''].filter(Boolean).join(' '))}</span></label></li>`;
+    <span class="pic${w ? '' : ' is-fallback'}">${weaponPic(g.name, g.label)}</span><span class="nm" data-no-i18n>${esc(g.label)}</span><span class="kind">${esc([g.kind, g.ammo ? `×${nf.format(g.ammo)}` : '', mode === 'copy' && g.parts ? `${nf.format(g.parts)} ${g.parts === 1 ? 'part' : 'parts'}` : ''].filter(Boolean).join(' '))}</span></label></li>`;
   };
   // Lucia or Jason in a heading: their round avatar, then the name
   const person = (key, name) => `<span class="who" style="--tube: var(--sg-tube-${key})"><img src="art/${key}-avatar-256.webp" alt="" width="256" height="256" decoding="async">${esc(name)}</span>`;
@@ -3929,7 +3929,7 @@
       else if (x.type === 'bool') input = `<label class="toggle"><input type="checkbox" ${attrs} data-type="bool" data-unit="flag" data-orig="${x.v ? 1 : 0}" ${(dr ? dr.newValue : x.v) ? 'checked' : ''}><span class="track" aria-hidden="true"></span> ${(dr ? dr.newValue : x.v) ? 'true' : 'false'}</label>`;
       else input = `<input type="number" ${attrs} data-type="${x.type === 'float' ? 'float' : 'int'}" data-unit="${x.type === 'float' ? 'raw-float' : 'count'}" min="0" max="${capOf(x)}" step="${x.type === 'float' ? 'any' : 1}"
         data-init="${esc(String(x.v))}" data-orig="${esc(JSON.stringify(x.v))}" value="${esc(String(dr ? dr.newValue : x.v))}" aria-labelledby="${lid}">`;
-      return `<tr class="${dr ? 'changed' : ''}"><td class="key${x.meaning && !x.game ? ' described' : ''}"><span id="${lid}">${esc(x.game || x.name)}</span><small>${x.game ? esc(x.name) + ', ' : x.qlab ? esc(x.qlab) + ', ' : ''}${x.meaning && !x.game ? 'real name unknown, described from how it behaves in saves, ' : ''}#${x.b}${x.q ? ' / #' + x.q : ''}</small></td><td>${esc(x.owner)}</td><td>${esc(x.type)}${x.type === 'bool' ? '' : `<small>up to ${esc(compact.format(capOf(x)))}</small>`}</td><td>${input}${x.means ? meansTag(x.means) : ''}</td></tr>`;
+      return `<tr class="${dr ? 'changed' : ''}"><td class="key${x.meaning && !x.game ? ' described' : ''}"><span id="${lid}" data-no-i18n>${esc(x.game || x.name)}</span><small>${x.game ? `<span data-no-i18n>${esc(x.name)}</span>, ` : x.qlab ? `<span data-no-i18n>${esc(x.qlab)}</span>, ` : ''}${x.meaning && !x.game ? 'real name unknown, described from how it behaves in saves, ' : ''}#${x.b}${x.q ? ' / #' + x.q : ''}</small></td><td>${esc(x.owner)}</td><td>${esc(x.type)}${x.type === 'bool' ? '' : `<small>up to ${esc(compact.format(capOf(x)))}</small>`}</td><td>${input}${x.means ? meansTag(x.means) : ''}</td></tr>`;
     }).join('')}</tbody></table>${list.length > shown.length ? `<div class="more"><button class="btn small" data-act="more">Show more (${nf.format(list.length - shown.length)} left)</button></div>` : ''}`;
   }
 

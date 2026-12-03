@@ -7,12 +7,12 @@
 (() => {
   const LANGS = [['en', 'English'], ['de', 'Deutsch'], ['nl', 'Nederlands'], ['fr', 'Français'], ['es', 'Español'],
     ['pt-BR', 'Português (Brasil)'], ['it', 'Italiano'], ['pl', 'Polski'], ['ru', 'Русский'], ['ar', 'العربية'],
-    ['ja', '日本語'], ['ko', '한국어'], ['zh-CN', '中文（简体）']];
+    ['ja', '日本語'], ['ko', '한국어'], ['zh-CN', '中文（简体）'], ['zh-TW', '中文（繁體）']];
   const RTL = new Set(['ar']);
-  const NO_SPACE = new Set(['ja', 'zh-CN']);           // sentences are joined without a space
+  const NO_SPACE = new Set(['ja', 'zh-CN', 'zh-TW']);           // sentences are joined without a space
   const KEY = 'save-garage-language';
   // parts of the page that hold names from the game or the save, never translated
-  const SKIP = 'script, style, input, textarea, select, option, [data-no-i18n], .weapons, #allrows, .crumbs, .review, .ck td.key small, .means, #version';
+  const SKIP = 'script, style, input, textarea, select, option, [data-no-i18n], .ck td.key small, .means, #version';
   // the same for attributes, except that a text box's placeholder and aria-label are the page's own words (its value never is)
   const SKIP_ATTRS = SKIP.replace('input, textarea, ', '');
   const ATTRS = ['placeholder', 'aria-label', 'title', 'alt'];
@@ -153,7 +153,8 @@
       sel.innerHTML = LANGS.map(([c, n]) => `<option value="${c}" lang="${c}">${n}</option>`).join('');
       sel.addEventListener('change', () => setLang(sel.value, true));
     }
-    let saved = navigator.language?.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+    const browserLang = (navigator.language || '').toLowerCase();
+    let saved = /^(zh-tw|zh-hk|zh-mo|zh-hant)/.test(browserLang) ? 'zh-TW' : browserLang.startsWith('zh') ? 'zh-CN' : 'en';
     try { saved = localStorage.getItem(KEY) || saved; } catch { /* private mode */ }
     obs.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS});
     setLang(saved, false);
