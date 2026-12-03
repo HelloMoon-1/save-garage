@@ -819,24 +819,23 @@ class Garlic:
     # GarlicSaves hands its queued jobs to worker consoles oldest first, and has no way to call a job off. So a second
     # request for the same keys can't be answered before a first one that is still queued: it only waits behind it, and
     # later a worker derives keys nobody waits for, while the queue is at its longest. A second request therefore goes out
-    # only when the first has been on a worker (running) for HEDGE_AFTER seconds, a slow console, or ended without keys
-    # (failed, or its request got no answer: then RETRY_AFTER seconds later), and never once HEDGE_LAST seconds have gone,
-    # when its keys couldn't come in time. Before 1.37.2 a second request went out at 7 s and a third at 14 s, queued or not.
-    HEDGES, HEDGE_AFTER, HEDGE_LAST, RETRY_AFTER = 2, 7, 20, 3
+    # only when the latest has been running for HEDGE_AFTER seconds or ended without keys (wait RETRY_AFTER seconds).
+    # Leave time for a reply by stopping new submissions at HEDGE_LAST. Continue polling accepted jobs until the deadline.
+    HEDGES, HEDGE_AFTER, HEDGE_LAST, RETRY_AFTER = 3, 7, 75, 3
     POLL = 1.0                  # seconds between two status checks of one request (GarlicTransfer checks every second)
     TICK = 0.25                 # seconds between two looks at how the requests are doing
-    DERIVE_LIMIT = 42           # seconds a derivation goes on at most, while its asker still waits (the pairing can)
+    DERIVE_LIMIT = 90           # seconds across all submissions for one console handshake
     STATUSES = ('queued', 'running', 'done', 'failed')     # a job's statuses on GarlicSaves, in order
 
     def derive(self, client_hex, server_hex, timeout=None, on_request=None, on_status=None, wanted=None, on_job=None):
-        """The transfer keys for one connection: a ppr_derive job on GarlicSaves, and at most one more when the first is
-        slow on its worker or ends without keys (see HEDGES above). Gives up after `timeout` seconds in all (DERIVE_LIMIT),
+        """The transfer keys for one connection: up to HEDGES jobs on GarlicSaves, all sharing the derivation deadline.
+        Retry when the latest request is slow on its worker or ends without keys. Gives up after `timeout` (DERIVE_LIMIT),
         or as soon as wanted() says nobody waits for the keys any more (the transfer code stopped waiting): then no
         request goes on asking. A status check that gets no answer doesn't end its request: the job goes on at GarlicSaves,
         so it is asked about again. Once a request is refused no other goes out, and while a rate limit is known
         (limited()) none does; the refusal is raised once no other request is waited on.
         on_request() is called as each request goes out. on_status(n, status, retry_after) is told what became of
-        request n (0, 1): each job status seen ('queued', 'running', 'done', 'failed'), 'network' when a request or a
+        request n (zero-based): each job status seen ('queued', 'running', 'done', 'failed'), 'network' when a request or a
         check got no usable answer, or the refusal's reason ('rate_limited' with the seconds GarlicSaves asked to wait or
         None, 'key_disabled', 'bad_request'). Without a worker key it raises NotSignedIn and sends nothing."""
         if not self.key:
@@ -847,7 +846,8 @@ class Garlic:
                 on_status(0, 'rate_limited', left)
             raise RateLimited(429, left)
         start = time.monotonic()
-        deadline = start + (self.DERIVE_LIMIT if timeout is None else timeout)
+        budget = self.DERIVE_LIMIT if timeout is None else min(self.DERIVE_LIMIT, timeout)
+        deadline = start + budget
         result = {}; done = threading.Event(); stop = threading.Event(); lock = threading.Lock()
         reqs = []                               # per request: when it went out, its last status and since when, whether it ended
 
@@ -866,16 +866,19 @@ class Garlic:
         def cancelled():
             return stop.is_set() or time.monotonic() >= deadline or (wanted is not None and not wanted())
 
-        def check(args):
-            # a check doesn't outlast the derivation by much: curl's limit is the time left plus a little (at most 20 s)
-            return self._json(args, timeout=min(30, max(11, deadline - time.monotonic() + 10)))
+        def check(args, http_limit=20):
+            # _curl reserves ten seconds for process cleanup. Bound HTTP itself by the remaining derivation time.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('key derivation expired')
+            return self._json(args, timeout=10 + min(http_limit, remaining))
 
         def one(n):
             try:
                 if cancelled():
                     return
-                j = self._json(['-X', 'POST', self.server + '/api/v1/jobs', '-F', 'operation=ppr_derive',
-                                '-F', 'client_value=' + client_hex, '-F', 'server_value=' + server_hex], timeout=40)
+                j = check(['-X', 'POST', self.server + '/api/v1/jobs', '-F', 'operation=ppr_derive',
+                           '-F', 'client_value=' + client_hex, '-F', 'server_value=' + server_hex], http_limit=30)
                 jid = j['job_id']
                 if on_job:
                     on_job(n, jid)
@@ -898,6 +901,8 @@ class Garlic:
                             out = bytes.fromhex(r['key1'] + r['key2'] + r['nonce1'] + r['nonce2'])
                             if len(out) != 40:
                                 raise GarlicError('derive: keys of the wrong length')
+                            if cancelled():
+                                return
                             with lock:
                                 result.setdefault('v', out)
                             done.set()
@@ -933,7 +938,7 @@ class Garlic:
             threading.Thread(target=one, args=(n,), daemon=True).start()
 
         def another(now):
-            """'now' when a second request should go out now (see HEDGES above), 'later' while one still may, else None."""
+            """'now' when another request should go out, 'later' while one still may, else None."""
             with lock:
                 if (len(reqs) >= self.HEDGES or now - start > self.HEDGE_LAST or 'refused' in result or 'v' in result
                         or self.limited()):
@@ -993,7 +998,7 @@ class OracleRelay:
     GarlicSaves is that busy each try would only add a job to its queue that comes too late. A request that arrives
     meanwhile is held, unsent, until the pause is over (then asked for, if its asker still waits) or its asker gives up.
     A refusal (rate limit, key turned off) is handled by the client itself, and keys in time end the streak."""
-    BUSY_IN_A_ROW, PAUSE = 2, 120
+    BUSY_IN_A_ROW, PAUSE = Garlic.HEDGES, 120
     FAILOVER_PRIMARY_WAIT = 12       # with a local worker set, how long to wait on GarlicSaves before the local one takes over
 
     def __init__(self, garlic, log=lambda m: None, wait=None, local=None):

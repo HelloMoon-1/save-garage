@@ -174,6 +174,12 @@ class KeyBusy(unittest.TestCase):
     """A transfer key that came too late or not at all during a send-back marks the job for the Send back step's note
     (issue #48: the PS5 gives up after about 30 s and can show NW-102254-4); a key in time, or another job, doesn't."""
 
+    def test_download_reports_key_eof_when_the_derivation_failed(self):
+        eof = 'EOFError: connection closed after 0/40 bytes'
+        self.assertEqual(app.download_error(eof, 'connecting', late=True), 'key_timeout')
+        self.assertEqual(app.download_error(eof, 'connecting', late=False), 'download_failed')
+        self.assertEqual(app.download_error(eof, 'connecting', late=True, refused='rate_limited'), 'key_rate_limited')
+
     def test_a_late_or_missing_key_marks_a_send_back(self):
         with patch.dict(app.JOB, {'kind': 'upload', 'status': 'running', 'keyBusy': False, 'log': []}):
             app.key_line('Key service: answered in 1.8 s (1 request)')

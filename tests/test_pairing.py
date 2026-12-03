@@ -2,16 +2,34 @@
 import email.message
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'engine'), str(ROOT / 'vendor')]
 import app
+from poc import dt_pair
 
 CONSOLE = {'hostId': 'AABBCCDDEEFF', 'host': '192.0.2.10', 'name': 'PS5', 'firmware': '14230000'}
+
+
+class PairingKeyWait(unittest.TestCase):
+    def test_oracle_read_uses_shared_wait_and_respects_pairing_deadline(self):
+        self.assertEqual(app.garlic.Garlic.DERIVE_LIMIT, 90)
+        timeout = app.vendor_env()['DT_ORACLE_REPLY_WAIT']
+        sock = MagicMock()
+        sock.recv.return_value = bytes(40)
+        sock.__enter__.return_value = sock
+        with patch.dict(os.environ, {'DT_ORACLE_REPLY_WAIT': timeout}), \
+                patch.object(dt_pair.time, 'monotonic', return_value=1000), \
+                patch.object(dt_pair.socket, 'create_connection', return_value=sock):
+            for remaining, expected in ((300, app.KEY_WAIT), (40, 40)):
+                dt_pair.derive_receive_key('127.0.0.1', 9022, bytes(16), bytes(16), 1000 + remaining)
+                sock.settimeout.assert_called_with(expected)
 
 
 def post(path, body=None):

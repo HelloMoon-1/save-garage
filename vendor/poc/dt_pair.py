@@ -31,15 +31,16 @@ POWER_BODY_SIZE = 88
 class DeadlineReader:
     """Keep a single absolute deadline across partial TCP reads."""
 
-    def __init__(self, sock, deadline):
+    def __init__(self, sock, deadline, read_limit=30):
         self.sock = sock
         self.deadline = deadline
+        self.read_limit = read_limit
 
     def recv(self, size):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("pairing timed out while reading a connection")
-        self.sock.settimeout(min(30, remaining))
+        self.sock.settimeout(min(self.read_limit, remaining))
         return self.sock.recv(size)
 
 
@@ -77,12 +78,14 @@ def discovery_reply(command, bind_ip, system_version, command_port):
 
 
 def derive_receive_key(oracle_host, oracle_port, client_value, server_value, deadline):
+    wait = float(os.environ.get('DT_ORACLE_REPLY_WAIT', '93'))
+    deadline = min(deadline, time.monotonic() + wait)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("pairing timed out before key derivation")
     with socket.create_connection((oracle_host, oracle_port), timeout=min(5, remaining)) as oracle:
         oracle.sendall(client_value + server_value)
-        derived = recv_exact(DeadlineReader(oracle, deadline), 40)
+        derived = recv_exact(DeadlineReader(oracle, deadline, read_limit=wait), 40)
     return derived[:16], derived[32:36]
 
 

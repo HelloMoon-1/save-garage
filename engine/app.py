@@ -35,7 +35,7 @@ elif os.name == 'nt':
     GT_DIR = Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
 else:
     GT_DIR = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'garlic-transfer'
-VERSION = '1.44.1'
+VERSION = '1.44.2'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -787,6 +787,13 @@ def refused_key_request(t0):
             raise Fail(KEY_REFUSED[why], d.summary())
 
 
+def pairing_key_failure(t0):
+    for d in reversed(relay().derivations.since(t0)):
+        if d.late(KEY_WAIT):
+            return d.report_unanswered() or d.summary(KEY_WAIT)
+    return None
+
+
 def job_pair():
     c = STATE['console']; prefix_path().parent.mkdir(parents=True, exist_ok=True)
     opts = {'ps5Ip': c['host'], 'hostId': c['hostId'], 'systemVersion': c['firmware'], 'oracleHost': '127.0.0.1', 'oraclePort': relay().port,
@@ -807,11 +814,11 @@ def job_pair():
             ok = True
         if ev.get('type') == 'error':
             refused_key_request(t0)             # GarlicSaves turned the sign-in down: say so, not just "pairing failed"
-            raise Fail('pair_failed', ev.get('message'))
+            raise Fail('pair_failed', pairing_key_failure(t0) or ev.get('message'))
     p.wait()
     if not ok:
         refused_key_request(t0)
-        raise Fail('pair_failed')
+        raise Fail('pair_failed', pairing_key_failure(t0) or '')
     refresh_paired(); stage('paired')
 
 
@@ -1981,6 +1988,8 @@ def download_error(err, reached, late, refused=None):
     if refused in KEY_REFUSED:
         return KEY_REFUSED[refused]
     m = err.lower()
+    if late and ('0/40 bytes' in m or 'key derivation' in m):
+        return 'key_timeout'
     if 'timed out' not in m and 'timeout' not in m:
         return 'console_rejected' if 'rejected' in m else 'download_failed'
     if reached == 'need_power':
@@ -2045,6 +2054,8 @@ def job_download(reuse=False):
                 refused, why, detail = d, w, d.summary()
                 break
         code = download_error(r['err'], r['stage'], late, why)
+        if code == 'key_timeout' and late:
+            detail = late[-1].summary(KEY_WAIT)
         # before the power prompt with nothing downloaded yet, one more try: 5 s later when the key service was too slow,
         # once the rate limit is over when GarlicSaves limited the requests
         again = first and r['stage'] == 'connecting' and not (r['files'] or r['entries'])

@@ -1,10 +1,10 @@
 """How much Save Garage asks of GarlicSaves (30 Nov: GarlicSaves overloaded, issues #48 and #49).
 
-A set of transfer keys is one ppr_derive job, and at most one more: GarlicSaves gives its queued jobs to workers oldest
+A set of transfer keys can use up to three ppr_derive jobs: GarlicSaves gives its queued jobs to workers oldest
 first and can't call a job off, so a second request while the first is still queued would only wait behind it and later
 cost a worker for keys nobody waits for. A second request goes out only when the first is slow on its worker or ended
 without keys. Asking stops when the transfer code stops waiting. A decrypt's status is checked less often the longer it
-waits. After two busy derivations in a row the relay asks nothing for a while. The status pill's health comes from
+waits. After three busy derivations in a row the relay asks nothing for a while. The status pill's health comes from
 these timings only.
 
 GarlicSaves is faked in Garlic._curl's place; every wait is scaled down. Nothing goes to the network."""
@@ -124,10 +124,16 @@ class Derive(unittest.TestCase):
         self.assertEqual(fake.posts, 2)
         self.assertGreaterEqual(secs, SCALE['HEDGE_AFTER'])         # only after the first ran that long on its worker
 
-    def test_never_more_than_two(self):
-        out, fake, seen, secs = self.derive(lambda t: 'running', lambda t: 'running', lambda t: 'running')
+    def test_never_more_than_three(self):
+        running = lambda t: 'running'
+        out, fake, seen, secs = self.derive(running, running, running, running)
         self.assertIsInstance(out, garlic.GarlicError)
-        self.assertEqual(fake.posts, 2)
+        self.assertEqual(fake.posts, 3)
+
+    def test_third_request_recovers_from_two_network_failures(self):
+        out, fake, seen, secs = self.derive('down', 'down', after(0.05))
+        self.assertIsInstance(out, bytes)
+        self.assertEqual(fake.posts, 3)
 
     def test_no_second_request_once_it_could_not_come_in_time(self):
         out, fake, seen, secs = self.derive(after(1.0, 'running'))  # on a worker only after HEDGE_LAST
@@ -140,9 +146,9 @@ class Derive(unittest.TestCase):
         self.assertGreaterEqual(secs, SCALE['RETRY_AFTER'])
 
     def test_it_ends_when_nothing_more_may_go_out(self):
-        out, fake, seen, secs = self.derive('down', 'down')
+        out, fake, seen, secs = self.derive('down', 'down', 'down')
         self.assertIsInstance(out, garlic.GarlicError)
-        self.assertEqual(fake.posts, 2)
+        self.assertEqual(fake.posts, 3)
         self.assertLess(secs, 1.0)                                  # not the whole 1.5 s
 
     def test_a_status_check_without_an_answer_does_not_end_the_request(self):
@@ -241,7 +247,7 @@ class Relay(unittest.TestCase):
             except socket.timeout:
                 return None
 
-    def test_after_two_busy_tries_it_asks_nothing_for_a_while(self):
+    def test_after_three_busy_tries_it_asks_nothing_for_a_while(self):
         g = garlic.Garlic('https://garlic.invalid', 'k' * 32, '')
         lines = []
         derived = []
@@ -256,15 +262,15 @@ class Relay(unittest.TestCase):
         with patch.multiple(garlic.Garlic, TICK=0.01), patch.object(garlic.Health, 'KEYS_SLOW', 0.1), \
                 patch.multiple(garlic.OracleRelay, PAUSE=1.0):
             relay = garlic.OracleRelay(g, lines.append, wait=0.3)
-            for _ in range(2):
+            for _ in range(3):
                 self.assertIsNone(self.ask(relay, wait=0.3))    # the transfer code gives up after its wait
             time.sleep(0.1)
-            self.assertEqual(len(derived), 2)
+            self.assertEqual(len(derived), 3)
             self.assertTrue(relay.paused())
             self.assertIn('asks it nothing', lines[-1])
             self.assertIsNone(self.ask(relay, wait=0.3))        # held, unsent, until its asker gave up
             time.sleep(0.1)
-            self.assertEqual(len(derived), 2)
+            self.assertEqual(len(derived), 3)
             self.assertTrue(lines[-1].startswith('Key service: not asked'), lines[-1])
             self.assertEqual(g.health.state()['state'], 'busy')
 
