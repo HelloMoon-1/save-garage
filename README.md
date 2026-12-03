@@ -1,6 +1,6 @@
 # GTA6 剧情存档编辑器 · GTA6 Story Save Editor
 
-[简体中文使用指南](README.zh-CN.md)
+[简体中文使用指南](README.zh-CN.md) · [繁體中文使用指南](README.zh-TW.md)
 
 如果这个工具帮到了你，欢迎给原作者 NotHGM 的 [Save Garage 原仓库点个 Star ⭐](https://github.com/NotHGM/save-garage)。
 
@@ -175,7 +175,7 @@ is — is in the table below.
 | **Save data** | Every section of the save, with names for 64 of the 82 sections and 610 of the 843 keys. Values that are the ID of a known item, stat, place, mission, news article or social media post show its name or opening words. Any number or true/false value can be changed; text, the story flow, heists, vehicle records and the map's fog stay read-only, and the fields the World tab edits keep to its limits. | Can break your save |
 | **Trophies** | The PS5 trophies themselves are not editable. The Trophies page sets the save progress behind 14 of the 55 (checklist lines, stunts, the map, both characters' strength), and can mark all 54 profile awards done, which a 100% completion save holds complete — now on an ordinary played save too, not only the fully complete reference saves the edit was built against. The game decides whether to award a trophy. Strength and the awards haven't been tested on a PS5. | Experimental |
 | **Max all stats** | The Stats tab's Max all stats raises every stat that has a limit to it, never lowers one, and leaves the percentages to the Completion tab. Each value goes through the ordinary stats edit that PS5 tests kept, but the bulk button itself is new. | Experimental |
-| **Languages** | The app in English (the default), Deutsch, Nederlands, Français, Español, Português (Brasil), Italiano, Polski, Русский, العربية (right to left), 日本語, 한국어 and 中文（简体）. Pick one at the top of the page; the choice is remembered. Names from the game stay as the game writes them. The translations were made with the help of AI, not by native speakers, so corrections are welcome as an issue or pull request (`ui/i18n/<language>.json`). | |
+| **Languages** | The app in English (the default), Deutsch, Nederlands, Français, Español, Português (Brasil), Italiano, Polski, Русский, العربية (right to left), 日本語, 한국어 and 中文（简体） or 中文（繁體）. Pick one at the top of the page; the choice is remembered. Names from the game stay as the game writes them. The translations were made with the help of AI, not by native speakers, so corrections are welcome as an issue or pull request (`ui/i18n/<language>.json`). | |
 
 Every edit in the app carries one of those labels, so you always know how safe it is. Edits are always applied to
 your original save, and the original is backed up on your computer before anything changes.

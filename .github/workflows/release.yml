@@ -71,6 +71,7 @@ jobs:
           tar -tzf build_out/release/MoonSlot-*-linux-x64.tar.gz > "$RUNNER_TEMP/linux-archive.txt"
           grep -Fx 'MoonSlot/LICENSE' "$RUNNER_TEMP/linux-archive.txt"
           grep -Fx 'MoonSlot/README.zh-CN.md' "$RUNNER_TEMP/linux-archive.txt"
+          grep -Fx 'MoonSlot/README.zh-TW.md' "$RUNNER_TEMP/linux-archive.txt"
           build_out/dist/MoonSlot/MoonSlot --help
 
       - name: Publish GitHub Release

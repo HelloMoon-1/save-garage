@@ -20,7 +20,7 @@ CACHE="$ROOT/build_out/cache"
 STAGE="$ROOT/build_out/stage"
 rm -rf "$OUT" "$STAGE"
 mkdir -p "$OUT" "$CACHE" "$STAGE"
-APP_FILES=(engine vendor ui docs LICENSE NOTICE CREDITS.md README.md README.zh-CN.md requirements.txt)
+APP_FILES=(engine vendor ui docs LICENSE NOTICE CREDITS.md README.md README.zh-CN.md README.zh-TW.md requirements.txt)
 
 copy_app() {   # copy the app source into $1, without caches
   mkdir -p "$1"
@@ -172,7 +172,7 @@ zip_dir "$STAGE/mac" MoonSlot "$OUT/MoonSlot-$VERSION-macos.zip"
 
 # ---------------------------------------------------------------- Linux (PyInstaller)
 ./scripts/build_linux.sh >/dev/null
-cp LICENSE NOTICE CREDITS.md README.md README.zh-CN.md build_out/dist/MoonSlot/
+cp LICENSE NOTICE CREDITS.md README.md README.zh-CN.md README.zh-TW.md build_out/dist/MoonSlot/
 mkdir -p build_out/dist/MoonSlot/docs
 cp -R docs/releases build_out/dist/MoonSlot/docs/
 cat > build_out/dist/MoonSlot/README.txt <<'TXT'
