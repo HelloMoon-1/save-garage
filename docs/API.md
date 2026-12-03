@@ -424,7 +424,7 @@ World tab sets the levels in it).
 | `/api/network` | none | Checks that GarlicSaves is reachable |
 | `/api/discover` | none | Searches the network for PS5 consoles |
 | `/api/console` | `{"host": "192.168.1.20"}` | Selects a console |
-| `/api/pair` | none | Starts pairing (once per console and firmware) |
+| `/api/pair` | none | Checks the selected console's current firmware before starting pairing. A firmware update uses a new pairing for the same console. Re-run discovery if the selected address no longer belongs to that console. |
 | `/api/pair/settings` | `{"remember": true \| false}` | Saves `rememberPairing` in `config.json` (default `true`; `false` stores pairings in a private temp folder deleted on exit) and returns the updated state |
 | `/api/pair/forget` | none | Removes the saved pairing for the selected console and firmware and returns the updated state |
 | `/api/download` | optional `{"reuse": true}` | Downloads, backs up and decrypts the GTA VI saves (`reuse`: see [Download reuse](#download-reuse)) |

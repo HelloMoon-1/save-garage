@@ -1,5 +1,6 @@
 """How a job that fails ends (pull request #38): an unexpected error leaves its whole traceback in the job log,
 scrubbed as every log entry is, and a GarlicSaves outage (an HTTP 5xx) ends it with garlic_unavailable."""
+import json
 import os
 import sys
 import time
@@ -52,6 +53,56 @@ class FullTraceback(unittest.TestCase):
         self.assertIn('Traceback (most recent call last):', entry)
         self.assertLess(len(entry), app.TRACE_PART + 1000)
         self.assertTrue(entry.endswith('z…'))
+
+
+class PairingAfterUpdate(unittest.TestCase):
+    console = {'host': '192.0.2.10', 'hostId': 'C0151B94DE35', 'firmware': '14230000', 'name': 'PS5'}
+
+    def test_pairing_reads_new_firmware_with_the_page_left_open(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as data:
+            root = Path(data)
+            folder = root / 'consoles' / self.console['hostId']
+            folder.mkdir(parents=True)
+            old = folder / 'pairing-14230000.bin'
+            old.write_bytes(b'P' * 32)
+            download = str(folder / 'sessions' / 'existing-download')
+            updated = dict(self.console, hostId=self.console['hostId'].lower(), firmware='14240000')
+
+            def listener(args, stdin_text):
+                opts = json.loads(stdin_text)
+                self.assertEqual(opts['systemVersion'], '14240000')
+                self.assertEqual(opts['hostId'], self.console['hostId'])
+                new = folder / 'pairing-14240000.bin'
+                self.assertEqual(Path(opts['prefixPath']), new)
+                new.write_bytes(b'N' * 32)
+                return SimpleNamespace(stdout=['{"type":"paired"}'], wait=lambda: 0)
+
+            with patch.dict(app.STATE, console=self.console, paired=True, session=download), \
+                    patch.dict(app.JOB), patch.object(app, 'DATA', root), patch.object(app, 'GT_DIR', root / 'gt'), \
+                    patch.object(app, 'remember_pairing', return_value=True), patch.object(app, 'CANCEL'), \
+                    patch.object(app, 'probe_host', return_value=updated) as probe, \
+                    patch.object(app, 'relay', return_value=SimpleNamespace(port=12345)), patch.object(app, 'spawn', side_effect=listener):
+                app.CANCEL.is_set.return_value = False
+                app.job_pair()
+                probe.assert_called_once_with(self.console['host'])
+                self.assertEqual(app.STATE['console']['firmware'], '14240000')
+                self.assertEqual(app.STATE['session'], download)
+                self.assertEqual(app.STATE['pairingStatus'], 'paired')
+                self.assertEqual(app.JOB['stage'], 'paired')
+            self.assertEqual(old.read_bytes(), b'P' * 32)
+
+    def test_reassigned_ip_does_not_start_pairing(self):
+        other = dict(self.console, hostId='A0A1A2A3A4A5', firmware='14240000')
+        with patch.dict(app.STATE, console=self.console), patch.dict(app.JOB), patch.object(app, 'CANCEL'), \
+                patch.object(app, 'probe_host', return_value=other), patch.object(app, 'spawn') as spawn:
+            app.CANCEL.is_set.return_value = False
+            with self.assertRaises(app.Fail) as refused:
+                app.job_pair()
+            self.assertEqual(refused.exception.code, 'console_not_found')
+            self.assertEqual(app.STATE['console'], self.console)
+            spawn.assert_not_called()
 
 
 class Answers:

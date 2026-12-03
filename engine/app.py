@@ -35,7 +35,7 @@ elif os.name == 'nt':
     GT_DIR = Path(os.environ.get('APPDATA', '')) / 'garlic-transfer'
 else:
     GT_DIR = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'garlic-transfer'
-VERSION = '1.44.2'
+VERSION = '1.44.3'
 PORT = int(os.environ.get('SAVEGARAGE_PORT', '7283'))          # 7283 spells SAVE on a phone keypad
 # The UI listens on this computer only unless SAVEGARAGE_HOST says otherwise. SAVEGARAGE_ALLOW lists the client
 # networks that may use the UI and API (default: this computer). The Host and Origin checks below also accept
@@ -794,8 +794,35 @@ def pairing_key_failure(t0):
     return None
 
 
+def refresh_console_for_pairing():
+    """Pair using the version the selected console advertises now, even on a page left open through an update."""
+    selected = STATE['console']
+    if not selected:
+        raise Fail('console_not_found')
+    current = probe_host(selected['host'])
+    if CANCEL.is_set():
+        raise Fail('cancelled')
+    if not current or current['hostId'].upper() != selected['hostId'].upper():
+        raise Fail('console_not_found', 'The selected PS5 did not answer at its saved address. Find it again before pairing.')
+    firmware = current['firmware'].upper()
+    if not re.fullmatch(r'[0-9A-F]{8}', firmware):
+        raise Fail('pair_failed', 'The PS5 replied without a valid system software version. Refresh discovery and try again.')
+    previous = selected['firmware'].upper()
+    if firmware != previous:
+        log('PS5 system software changed: %s -> %s. Starting a new pairing.' % (previous, firmware))
+        with LOCK:
+            # Keep the download open. Only the connection and pairing state changed.
+            STATE['console'] = dict(selected, firmware=firmware, name=current['name'])
+            refresh_paired()
+    else:
+        log('PS5 system software: %s' % firmware)
+    return STATE['console']
+
+
 def job_pair():
-    c = STATE['console']; prefix_path().parent.mkdir(parents=True, exist_ok=True)
+    stage('connecting')
+    c = refresh_console_for_pairing()
+    prefix_path().parent.mkdir(parents=True, exist_ok=True)
     opts = {'ps5Ip': c['host'], 'hostId': c['hostId'], 'systemVersion': c['firmware'], 'oracleHost': '127.0.0.1', 'oraclePort': relay().port,
             'prefixPath': str(prefix_path()), 'duration': 300}
     t0 = time.monotonic()
@@ -819,7 +846,10 @@ def job_pair():
     if not ok:
         refused_key_request(t0)
         raise Fail('pair_failed', pairing_key_failure(t0) or '')
-    refresh_paired(); stage('paired')
+    refresh_paired()
+    if not STATE['paired']:
+        raise Fail('pair_failed', 'The pairing listener finished without a valid pairing for the selected system software.')
+    stage('paired')
 
 
 def sfo_fields(path):
