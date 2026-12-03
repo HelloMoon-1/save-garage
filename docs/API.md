@@ -60,7 +60,7 @@ The whole app state, polled about once a second by the UI.
   "skipped": [{"file": "sdimg_SAVEDATASARC0003", "subtitle": "Mission name", "why": "damaged", "savedAt": "2026-11-23T16:50:01Z" | null}],   // story saves left out: "damaged" or "layout"
   "users": [{"id": "1447854d", "name": "Name"}],   // the users of the PS5 the session came from (its transfer data)
   "fileCount": 11,                                    // saves of the downloaded account, all of which go back to the PS5
-  "version": "1.42.4",
+  "version": "1.44.1",
   "canQuit": false,                                   // true in the desktop builds
   "update": {"auto": true, "mode": "install", "why": null, "flavour": "windows", "status": "ready", "current": "1.30.0",
              "latest": "1.30.1", "error": null, "progress": null, "total": null, "checked": 1795651200, "installed": null,
@@ -247,6 +247,11 @@ catalogue's kits it has and the parts under its standard kit. `ammoOnly` names t
 the weapon (left alone, as on the Ammo tab). `problem` is a refusal code (below) while nothing can be added. `items`,
 `parents`, `rows`, `guidDigits` and `indexDigits` let the page work out the inventory slots and bytes a pick adds.
 
+`variantStates` (`engine/weaponunlocks.py`) says how many weapon variants the characters own that the weapon locker won't
+equip yet, because their state in the save's unlock lists isn't the owned one (15): `{"count": 2, "ids": ["520e3438",
+…], "owned": 18, "unlisted": 0, "problem": null}` (`unlisted`: owned variants in neither list, left alone; `problem`:
+`unlock_layout` when the lists can't be read). The page offers the `fixVariants` edit when `count` isn't 0.
+
 It also carries `outfits`, the saved outfits each character can be given ([Saved outfits](#saved-outfits-wardrobe-and-gear-experimental)),
 or `null` with the reason in `errors.outfits` when this save can't show them:
 
@@ -347,7 +352,8 @@ page counters' sum is studied.vehicles plus the tools only in older saves, so `p
 location cleared in all three places with no successful hit counted is in step (`inSync`). In `fencing`, Tyrone is
 among the jewelry `buyers`.
 
-`cheats` is GTA VI's 61 story-mode cheats (engine/cheatdata.py, the mapping from EizoVoid's GTA-VI-61-CheatCodes-Unlocker).
+`cheats` is GTA VI's 62 story-mode cheats (`engine/cheatdata.py`: 61 from EizoVoid's GTA-VI-61-CheatCodes-Unlocker plus
+Super Jump's `0x5469bc9c`).
 `cheats.cheats` lists them in that order, each `{"name": "Drunk", "id": "1dbf68a3", "tracker": "731194da", "buttons":
 ["UP", "LEFT", "RIGHT", "UP", "UP", "LEFT", "RIGHT", "UP", "LEFT", "RIGHT"], "effect": "Instantly makes you and your
 partner drunk.", "condition": "Spend $2,500 on alcohol.", "state": 0, "unlocked": false, "trackerDone": false}`: `id` is
@@ -359,8 +365,8 @@ is the story unlock marker in the same lists, `{"id": "ca39875f", "state": 0, "s
 ends, 15 after; `set` is bit 2, which lets the cheats be used before the ending). `problem` is a refusal code; then
 `cheats` and `entries` are empty and `storyFlag` is `null`.
 
-Kept, though the page now lists `cheats.cheats`: `done` of `of` trackers complete (62 records: the 61 cheats' and
-Super Jump's) and `entries` in the order the tab lists them. Each entry is one pick:
+Kept, though the page now lists `cheats.cheats`: `done` of `of` trackers complete (62 records, one per cheat) and
+`entries` in the order the tab lists them. Each entry is one pick:
 `{"key": "0c7d4ae2", "kind": "single" | "pair" | "unmatched", "ids": ["0c7d4ae2"], "done": 0, "of": 1, "cheats":
 [{"name": "Super Jump", "effect": "Increases the height of your jump by 10x with no fall damage.", "unlock": "Jump a
 vehicle 15 meters or more over a drawbridge 50 times."}]}`. `effect` and `unlock` are the game's words; `name` is the
@@ -426,7 +432,7 @@ World tab sets the levels in it).
 | `/api/choose-account` | `{"owner": "<account id>"}` | Answers the download's question when several PS5 accounts have a GTA VI save: while the job's stage is `choose_account`, `job.accounts` lists `{id, name, saves}` and only those ids are accepted |
 | `/api/stunt-edits` | `{"file": "…", "groups": ["jumps", "base", "bridges"]}` | The stat edits that mark those stunt types found and completed, for the page to add to `stats` |
 | `/api/preview` | `{"file": "…", "stats": [...], "completion": {...}, "guns": {...}, "items": {...}, "garage": {...}}` | Works out the 100% checklist as it would be after these edits, without writing anything: `{"ok": true, "overall": {...}, "lines": [{key, value, of, percent, done}]}`, or `{"ok": false, "failed": [part names]}` naming the parts that fail on this save (`guns`, `items` and `garage` among them). Garage cars a compendium doesn't list yet are added to it, which can move the figure |
-| `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "items": {...}, "consumables": {...}, "missingAmmo": {...}, "outfits": {...}, "garage": {...}, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `items` the Wardrobe and gear section's items (below), `consumables` the Ammo tab's consumables to fill (below), `missingAmmo` ordinary ammo types to add at a full load (below), `outfits` the Wardrobe and gear section's saved outfits (below), `garage` the Garage section's cars and properties (below), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values. An Autosave edit that would make the save bigger than its `sizeLimit` is refused with `save_autosave_too_big`, whatever it changes |
+| `/api/patch` | `{"slot": "…", "money": [...], "ammo": [...], "stats": [...], "guns": {...}, "items": {...}, "consumables": {...}, "missingAmmo": {...}, "outfits": {...}, "garage": {...}, "fixVariants": true, "completion": {...}, "world": {...}, "raw": [...]}` | Applies every edit for one save to its original, re-encrypts it and gets it ready to send. `guns` the Ammo tab's guns to add (below), `items` the Wardrobe and gear section's items (below), `consumables` the Ammo tab's consumables to fill (below), `missingAmmo` ordinary ammo types to add at a full load (below), `outfits` the Wardrobe and gear section's saved outfits (below), `garage` the Garage section's cars and properties (below), `fixVariants: true` makes the weapon variants the characters own equippable (their unlock state to 15, as above; for saves an older version added variants to; refused with `save_unlock_layout` when the lists aren't as expected), `completion` holds one choice per part (see the Completion tab, and the cheats below), `world` the World tab's edits (below), `raw` single Save data values. An Autosave edit that would make the save bigger than its `sizeLimit` is refused with `save_autosave_too_big`, whatever it changes |
 | `/api/patch-many` | `{"items": [{"slot": "…", "money": [...], …}, …]}` | Saves several saves' edits in one job, one save after the other (at most 32, each save once). Each item is what `/api/patch` takes. While it runs, `job.slotFile`, `job.slotIndex` and `job.slotCount` say which save it is on. A save whose edits change nothing is passed over; any other refusal stops the job there (its `detail` ends with `(save n of N: file)`), and the saves before it stay saved |
 | `/api/copy-edits` | `{"from": "…", "to": ["…", …], "edits": {"money": [...], …}}` | Matches one save's edits to other saves, without writing anything: `{"results": {"<file>": {"edits": {...}, "count": 3, "skipped": [{part, label, why}]}}}`, or `{"error": "<code>"}` for a save it can't do. Each edit goes to the same thing in the other save: a money edit to the same account or wallet (bank, Family Savings, bed stash or a character's cash), at most that save's `max` (its extra stacks and the BuckMe limit fix only where it has them); an ammo edit to the same ammo type of the same character, at most its full load; a stat edit to the same stat (its base, qualifier and owner hashes). World and Completion choices are copied as they are, guns only the ones that save offers, and items only the entries that save can still take (one it refuses is named in `skipped` with its code and a `count`). A `consumables` edit keeps, per character, the consumables that save's character has fewer of than the most (`"all"` becomes those ids); a character whose inventory that save can't change is named in `skipped` with the reason. A `missingAmmo` edit keeps, per character, the ordinary ammo types that save's character doesn't carry yet (`"all"` becomes those ids). An `outfits` edit keeps, per character, the outfits whose slot is empty in that save (`"all"` becomes those ids); one it has already is dropped, one whose slot holds another outfit there is named in `skipped` (`slot_in_use`, with a `count`), and a save whose saved outfits are laid out otherwise is named with `outfits_layout`. A `garage` edit is copied without any `spot`, since a spot belongs to one save's garages: each car goes to the first free spot of that save's garages, and the properties, edition cars and models that save has already are left out (garage.py would skip them); `experimental` goes along only when a property needs it. Its `plates` aren't copied (they name one save's own cars); a car added with a `plate` keeps it. Save data (`raw`) edits are never copied. Each save's edits are tried on a copy of it, the Autosave's within its `sizeLimit` (`autosave_too_big` otherwise), and a part it refuses is left out, named in `skipped` with the reason |
 | `/api/restore` | none, or `{"slot": "…", "selectionId": "…"}` | Puts the original saves back, ready to send. With `slot`, only that save's original goes back and only its edits are forgotten (its `applied` and `changes`); the other saves keep theirs, and `job.slotFile` names it. A `slot` that isn't in the open download is refused with `bad_slot`, and a `selectionId` that isn't the open one's with `selection_changed` |
@@ -701,7 +707,14 @@ describe the game writing it, in the inventory section only (and the compendium 
 - an edition kit: a main-list row under the gun, not equipped (the kit in use stays as it is), and in the compendium
   when it knows the kit; a gun's standard kit the gun lacks: the kit with its factory parts, equipped only when the gun
   has no kit in use;
-- a part, camo or metal finish: a main-list row under the gun's standard kit, not equipped (the part fitted stays).
+- a part, camo or metal finish: a main-list row under the gun's standard kit, not equipped (the part fitted stays);
+- the unlock lists (CodeSaveBlocks 6df5d2cf and 7f587594, UnlockItemHashArray and UnlockItemPackedDataArray): every weapon
+  variant (a kit that isn't a gun's standard kit) the characters own gets state | 15, the state the game gives every
+  variant you own, so the weapon locker equips it. Only those state tokens change; an id is never added, moved or
+  lowered, and guns, standard kits, parts, camos and metal finishes keep their state (for them it doesn't follow
+  ownership). The lists hold one state per id for the whole save, not one per character. The Ammo tab's guns and armory
+  switches do the same. PS5-confirmed by Necrul (0 to 15 made two added variants equippable). Lists that aren't as
+  expected are left alone.
 
 Each new row is registered in Items as `(row << 4) | list`, and a new parent (a new gun or kit) goes into ParentGuids
 with its first child. New GUIDs keep the console's high 32 bits (those of the save's `sp_player` row) and count up from
@@ -713,7 +726,10 @@ camo or finish also the gun's standard kit, owned or added in the same edit. The
 (values appended to each column), never re-serialised; the result must be the old inventory plus exactly the new rows,
 or nothing is written. The log has one line per character, `{"what": "items", "label": "Items added (Lucia)", "to": 29,
 "added": {kind: count}, "skipped": {"has": 3}, "rows": 59, "items": [247, 306], "history": 2, "bytes": 7104}` (`bytes`,
-on the first line, is what the whole save grew by), then the compendium's and the checklist's lines. Tested on a PS5
+on the first line, is what the whole save grew by), then the compendium's and the checklist's lines, then, when a weapon
+variant the characters own (this edit's or an earlier one's) wasn't at the owned state yet, `{"what": "items", "step":
+"variant_unlock", "label": "Weapon variants made equippable", "to": 2, "ids": [...], "states": {"520e3438": [0, 15]},
+"owners": {"520e3438": ["lucia", "jason"]}, "unlisted": [...]}` (below). Tested on a PS5
 after title update 930.087.001 for clothing: the clothing "Add everything" adds shows in the wardrobe once the save
 loads, with 4,273 Items entries for Lucia. The other items, and whether everything stays after the game saves and
 loads again, aren't tested yet.
@@ -865,34 +881,34 @@ that is also marked fully hit gets both. Kiosks, delis and gun shops are read on
 "completion": {"cheats": {"cheats": ["1dbf68a3", "93c167e8"]}}     // unlock or tracker ids; story_flag is optional (false)
 ```
 
-The Completion tab sends `{"cheats": "all"}` for Unlock all 61 cheats, with `"story_flag": true` when "Let me use them
+The Completion tab sends `{"cheats": "all"}` for Unlock all 62 cheats, with `"story_flag": true` when "Let me use them
 before the story ends" is on (offered only while the save's marker isn't set), and `{"cheats": [], "story_flag": true}`
 for that option on its own. It counts each part that changes the save as one change (a cheat the save has unlocked
 already, or the marker on a save past the ending, isn't one), and leaves the cheats out of the checklist preview.
 
-Unlocks the chosen cheats the way the game unlocks one (the edit EizoVoid's GTA-VI-61-CheatCodes-Unlocker makes, tested by its
-author on a PS5, game 01.002.001). Each chosen cheat gets bit 2 of its state in the unlock lists (the `UnlockItemHashArray`
+Unlocks the chosen cheats the way the game unlocks one (61 from EizoVoid's GTA-VI-61-CheatCodes-Unlocker, tested by its
+author on a PS5, game 01.002.001, plus Super Jump's `0x5469bc9c`, `unlock_cheat_player_jump_super`). Each chosen cheat gets bit 2 of its state in the unlock lists (the `UnlockItemHashArray`
 and `UnlockItemPackedDataArray` of CodeSaveBlocks sections 6df5d2cf and 7f587594; 0 becomes 2) and its tracker
 completed (`isComplete` true and the empty parameter), the two things the game writes when a cheat's condition is met.
 With `story_flag` true the story unlock marker (`ca39875f`, in the same lists) gets bit 2 too, which lets the cheats be
 used before the story ends; the game shares that marker, so it can also show menus meant for after the story. After
 the ending it is set already. Nothing else changes: each changed section must parse to the original with exactly those
 values changed and every other section stays byte for byte the same, or the edit is refused. Applying it again changes
-nothing. No counter or 100% line counts the cheats, so the checklist and the 100% figure stay as they are. Super Jump
-isn't among the 61 (its unlock entry isn't known), and using a cheat in the game turns off trophies and saving for that
-session (the game's own warning). Save Garage hasn't tested this on its own PS5 yet.
+nothing. No counter or 100% line counts the cheats, so the checklist and the 100% figure stay as they are. Using a cheat
+in the game turns off trophies and saving for that session (the game's own warning). Super Jump's unlock entry and Save
+Garage's own run haven't been tested on a PS5 yet.
 
 Each cheat that changed is a line of its own in the slot's `changes`, naming it: `{"kind": "stat", "label": "Cheat
 unlocked: Drunk", "from": "", "to": "done"}` ("Cheat tracker completed: …" when only the tracker was left), plus
 "Cheats usable before the story ends" for the marker. The engine's log entry (step `cheat` or `story_flag`) also
 carries `cheat`, `id`, `tracker`, `state` (`[0, 2]`: before and after) and `trackerCompleted`. The Send back step
-shows the "Cheat unlocked: …" lines of a save as one line with their count ("Cheats unlocked", 61 changes), and the
+shows the "Cheat unlocked: …" lines of a save as one line with their count ("Cheats unlocked", 62 changes), and the
 same for "Cheat tracker completed: …".
 
 Refused, with nothing written: `cheats_layout` (the set isn't the 62 known trackers or a record isn't shaped as the game
 writes it; or the unlock lists aren't an int_array and a char_array of the same length at the top of a CodeSaveBlocks
-section, or one of the 61 ids or the marker isn't in them exactly once), `not_editable` (an id of another challenge, or
-Super Jump's tracker), `unknown_challenge` (an id that is neither), `bad_request` (another key, `story_flag` not true or
+section, or one of the 62 ids or the marker isn't in them exactly once), `not_editable` (an id of another challenge),
+`unknown_challenge` (an id that is neither), `bad_request` (another key, `story_flag` not true or
 false, `cheats` not `"all"` or a list of 8-digit hex ids), `verify_failed`. Errors carry the `save_` prefix in the
 job's error.
 
@@ -1022,7 +1038,10 @@ engine checks the same limit itself.
 Refused, with nothing written: `bad_request`, `bad_plate`, `plate_too_long`, `plate_characters` (a plate, as above),
 `read_only` (a plate the save doesn't hold as above),
 `stale_item` (a plate or upgrade edit whose car or old plate isn't in the save), `slot_in_use` (an upgrade slot that already holds another part), `unknown_model`, `unknown_property`, `experimental_only`,
-`not_supported_yet`, `no_edition_car`, `no_donor`, `no_free_spot`, `spot_taken`, `bad_spot`, `not_owned` (a spot of a
+`not_supported_yet`, `no_edition_car`, `no_donor`, `no_parts_record` (a car that would go in without a record, which
+spawns without wheels: a model no save or stock build has a record for, such as the Jugular, or `"record": "none"`,
+without `"experimental": true`), `edition_not_delivered` (the GTA+ Elegy without `"experimental": true`: one added to
+the GTA+ garage showed on the map but not in the garage, issue #85), `no_free_spot`, `spot_taken`, `bad_spot`, `not_owned` (a spot of a
 property the save doesn't own or get), `garage_layout` (the inventory isn't shaped as the game writes it, or an owned
 property's rows don't match its layout), `inventory_damaged` (a Guid used twice, Items not listing every row once, a
 dangling parent index, a ParentGuids entry without a child), `item_limit`, `vehicle_limit`, `guid_overflow`,
@@ -1036,8 +1055,9 @@ car outside), `property`, `spot`, `spotId`: the spot it stands in as `spots` nam
 (`id`, `property`, `label`, `garage`, `ambient`, `index`, `free`, `experimental`) and `freeSpots`,
 `properties` (all 39: `id`, `kind`, `label`, `name`, `owned`, `layoutOk`, `experimental`, `layout`, `garages`, `catalog`
 (the unlock state), `counted`, `sold`, `storyGiven`), `catalogue` (all 334: `model`, `name`, `label`, `class`, `tag`,
-`seen`, `trunk`, `edition`, `reason`, `owned`, `donor` with `source`, `words`, `bytes`, `upgrades` and `note`, and
-`editionCar`), `editionCars`, `propertiesOwned` (`value`, the game's `rule` and whether they agree), `items`, `itemsFree`,
+`seen`, `trunk`, `edition`, `reason`, `owned`, `donor` with `source`, `words`, `bytes`, `upgrades` and `note`,
+`noRecord` (added on its own it would have no record, so only with `experimental`) and `editionCar`), `editionCars`
+(each with `experimental`: added only with `experimental`, the GTA+ Elegy), `propertiesOwned` (`value`, the game's `rule` and whether they agree), `items`, `itemsFree`,
 `itemLimit`, `itemReserve`, `itemMax`, `maxVehicles`, `size`, `autosaveMax`, `upgrades` and `trunks` (`supported` and
 `why`), `tags` and `problem` (a refusal code when the save can't be edited).
 
@@ -1288,6 +1308,69 @@ slot folder), `platform_not_xbox` and `platform_not_ps5` (a save of the other fo
 Whiplash backup without the player's zip), `platform_bad_slot`, `platform_no_upload`, `platform_no_such_save`,
 `platform_no_export`, `selection_changed`, `no_slot`, `busy`, `bad_request`, and the `xbox_*` codes of "Xbox saves" above
 (`xbox_keys_missing` when an encrypted save needs the key file).
+
+## Encrypted PS5 saves (experimental: jailbroken PS5, or no Data Transfer)
+
+For a PS5 that can't pair or use Data Transfer (a jailbroken console above all). The player copies a GTA VI save off
+the PS5 over FTP, from `/user/home/<user>/savedata_prospero/<TITLE>/`: the encrypted image of one save
+(`sdimg_SAVEDATASARC0000` to `sdimg_SAVEDATASARC0014` for the manual saves, `sdimg_sce_sdmemory` for the Autosave), the
+folder, or a zip of it. Save Garage decrypts it with the player's own GarlicSaves sign-in (with the local worker stepping
+in when GarlicSaves is busy or down, as for a download; the local worker alone when there is no sign-in and it does the
+save crypto), opens it in the editor as a file on this computer (`localEdit`, as in "Saves on this computer"), and on
+export encrypts the saved edits again, for the same account, as an image of the same name and size that the player
+copies back over the original with the game closed. No pairing, no Data Transfer, and nothing is sent to the PS5.
+engine/encsave.py holds the checks; engine/app.py the endpoints, which answer this computer only (loopback clients).
+The page marks it "Experimental, not tested on a PS5 yet".
+
+What a PS5 needs from the image (seen on a jailbroken PS5, 2 December 2026):
+
+- **The save's whole `sce_sys`.** The image must hold `param.sfo`, the 96-byte `keystone` and `icon0.png` (when the save
+  has one): without the keystone the game says the data is corrupted and deletes it. The decrypt asks for the whole
+  `sce_sys` (GarlicSaves' `include_sce_sys`, and the local worker's job parameters `{"include_sce_sys": true}`), the
+  open refuses a copy without them (`enc_no_keystone`, `enc_no_sfo`), and the export copies the source image's whole
+  decrypted folder (`sce_sys`, `chives.json`, `chives.dat`) and changes only the save file and the header time.
+- **The account.** The image is encrypted for param.sfo's `ACCOUNT_ID`, 8 bytes, as 16 hex digits in the order param.sfo
+  keeps them. A user never activated for PSN, common on a jailbroken PS5, has `0000000000000000` there, and that is the
+  right account for them. The export may name another account (`account`); param.sfo's `ACCOUNT_ID` is then set to it
+  too. (`sfo_fields`' `_account` is never used here: it reads an all-zero `ACCOUNT_ID` as `5341564544415441`.)
+- **The newest save.** The game's Continue loads the save with the newest time in its ASAV header (0x20, a 64-bit Unix
+  time). The re-encode copies the header of the template in `chives.dat`, so the export sets the current time there
+  (never earlier than the save's own) and works out the header checksum (0x160) again. A template whose checksum is
+  already wrong is refused (`enc_bad_checksum`).
+- **The size.** `chives.json` (kept) says the image's layout; the image that comes back must have the size of the one
+  the player opened (8 MiB for a manual save, 20 MiB for the Autosave), else `enc_size_changed`. The Autosave keeps its
+  2,080,000-byte limit (`save_autosave_too_big`), and the local worker pads `memory.dat` to its fixed 2 MiB.
+
+Endpoints:
+
+- `POST /api/local-enc/inspect?name=<file name>`, the image or a zip as `application/octet-stream`, up to 192 MiB:
+  keeps it in the data folder's `encrypted/uploads/` (the newest 6) and answers `{"id", "fileName", "created", "saves":
+  [{"name": "sdimg_SAVEDATASARC0001", "inner": "SARC0001", "size": 8388608, "autosave": false}]}`. An image is checked to
+  be a PFS image (its magic at 0x08, whole 64 KiB blocks) under the name the PS5 gave it (a folder pick sends
+  `PPSA01547/sdimg_…`; only the last part counts). A zip's story images are found at any depth; the other images of the
+  title (`sdimg_SAVEDATAPlayer` and the like) are left out.
+- `POST /api/local-enc/open` with `{"id", "name"}` starts an `enc-open` job (stages `enc_decrypting`, `enc_checking`,
+  `enc_opened`): the decrypt (a damaged copy is asked for again, as for a download), the checks above, then the save
+  opens as a file on this computer, with its mission title and `savedAt` from param.sfo. Its session keeps
+  `encrypted/image/<name>` (the image as chosen), `encrypted/source/<name>/` (the decrypted folder) and
+  `encrypted/info.json`; opening the save again from the list of saves edited here keeps them.
+- `POST /api/local-enc/export` with `{"selectionId", "account": "<16 hex digits>" | null}` starts an `enc-export` job
+  (stages `enc_preparing`, `encrypting`, `enc_checking`, `enc_exported`) on the save as last saved.
+- `GET /api/local-enc/download?selectionId=…` answers the last export, named as the image it came from.
+
+In `state`: `encryptedCrypto` says whether an encrypted save can be decrypted and encrypted now (a GarlicSaves sign-in,
+or a local worker that does the save crypto). While a save opened this way is open, `encrypted` is
+`{"name", "inner", "size", "account", "titleId", "fileName", "experimental": true, "tested": false, "export": null |
+{"name", "size", "account", "accountChanged", "time", "created", "upToDate"}}`, `upToDate` false once the edits are
+saved again after the export; otherwise null. `GET /api/local-library` gives each file `"encrypted": true` when it was
+opened this way.
+
+Errors, HTTP 409 or a job's `error.code`: `enc_not_image`, `enc_bad_name` (renamed, so the save can't be told),
+`enc_decrypted` (a decrypted save: Open a save file takes it), `enc_none`, `enc_too_big`, `enc_two_copies`,
+`enc_no_upload`, `enc_decrypt_bad`, `save_layout_changed`, `enc_no_keystone`, `enc_no_sfo`, `enc_no_template`,
+`enc_no_layout`, `enc_bad_template`, `enc_bad_sfo`, `enc_no_account`, `enc_bad_account`, `enc_bad_checksum`,
+`enc_size_changed`, `save_autosave_too_big`, `enc_not_open`, `enc_no_export`, `not_signed_in`, `selection_changed`,
+`bad_slot`, `busy`, and the GarlicSaves codes of a download's decrypt.
 
 ## Signing in to GarlicSaves
 

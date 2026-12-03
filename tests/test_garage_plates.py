@@ -241,21 +241,23 @@ class AddedCarPlate(unittest.TestCase):
 class SpecialVehicles(unittest.TestCase):
     """The Experimental special-vehicle set: a curated, opt-in list, each with a donor record so it can be delivered the
     way the Rhino Tank was (issue #45)."""
-    def test_the_list_builds_and_every_entry_has_a_donor_record(self):
+    def test_the_list_builds_and_every_entry_has_a_record_source(self):
         self.assertTrue(garage.SPECIAL_VEHICLES)
         self.assertEqual(len(set(garage.SPECIAL_VEHICLES)), len(garage.SPECIAL_VEHICLES))    # no duplicates
         for mh in garage.SPECIAL_VEHICLES:
             self.assertIn(mh, garage.MODELS, '%08x' % mh)                   # a known, addable model
             self.assertTrue(garage.MODELS[mh]['item'], '%08x' % mh)         # has its own spec-item id
             self.assertEqual(garage.MODELS[mh]['tag'], 'garage_unseen', '%08x' % mh)
-            self.assertIn(mh, gd.DONORS, '%08x' % mh)                       # has a donor record
-            raw, crc = garage._donor_raw(gd.DONORS[mh])                     # the donor writes a valid garage-form record
+            d = garage._donor(mh, False)                                    # a curated donor record or a native stock build
+            self.assertIsNotNone(d, '%08x' % mh)
+            raw, crc = garage._record_raw_bytes(d)                          # writes a valid garage-form record
             self.assertEqual(garage.record_plate(raw)[::2], ('garage', garage.DONOR_BYTES))
             self.assertEqual(crc, zlib.crc32(raw))
             self.assertEqual(garage._record_mode({'model': mh, 'edition': False, 'record': 'donor'}), 'donor')
 
-    def test_only_the_rhino_is_marked_ps5_tested(self):
-        self.assertEqual(set(garage.SPECIAL_PS5_TESTED), {0x2ea68690})      # the Rhino Tank
+    def test_ps5_tested_specials_are_a_subset(self):
+        # Rhino Tank, Brigade and '20 Marshall are PS5-confirmed (they list in ScooterBrothers and are callable).
+        self.assertEqual(set(garage.SPECIAL_PS5_TESTED), {0x2ea68690, 0x5a9ec131, 0x49863e9c})
         self.assertTrue(set(garage.SPECIAL_PS5_TESTED) <= set(garage.SPECIAL_VEHICLES))
 
 

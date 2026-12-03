@@ -10,7 +10,10 @@ THE CATALOGUE (dev_scratch/gen_itemcatalog.py, from research_scratch/megasave/no
   Each item carries the tags the page shows: game (seen in a game-written save) or edited (only seen in edited saves:
   the game may drop it), plus edition (an edition, bonus or possibly paid item) and story (a story or mission edition:
   adding it before its mission may clash). Female garments go to Lucia only, male ones to Jason only, and the other
-  appearance items to whoever the catalogue names; gear (weapons, kits, parts, camos, finishes) to either.
+  appearance items to whoever the catalogue names; gear (weapons, kits, parts, camos, finishes) to either. Plus 1,466
+  garments (dev_scratch/gen_itemcatalog_ps5.py) found by joaat and captured with the Leonida mod menu, tagged game:
+  the game kept each in the inventory after a load and save on the owner's PS5 (2 Dec 2026); the 934 it dropped are
+  left out (research_scratch/leonida/notes/garments-rejected.json).
 
 WHAT IT CHANGES (inventory section d3f59a5e, Lucia's inventory 0 and Jason's inventory 1 only), per item, as
 research_scratch/megasave/notes/inventory.md section 9 describes it:
@@ -24,7 +27,10 @@ research_scratch/megasave/notes/inventory.md section 9 describes it:
     weapon in OwnedWeaponsHistory, in its sorted place (not for thrown weapons, as the game leaves them out);
   * an edition kit: one main-list row under the gun, not equipped (the kit in use stays as it is); a gun's base kit
     the gun lacks: the kit with its factory parts, equipped only when the gun has no kit in use;
-  * a part, camo or metal finish: one main-list row under the gun's base kit, not equipped (the part fitted stays).
+  * a part, camo or metal finish: one main-list row under the gun's base kit, not equipped (the part fitted stays);
+  * the unlock lists (weaponunlocks.py): every weapon variant (a kit that isn't the gun's base kit) the characters own,
+    the ones added here and any added before, at the state the game gives an owned one, 15, so the weapon locker
+    equips it (PS5-confirmed by Necrul); the state of anything else is left as it is.
   Every new row holds 1 (thrown ammo excepted) and is registered in Items as (row << 4) | list; a new parent (a new gun,
   a new kit) goes into ParentGuids with its first child. GUIDs follow the game's pattern: the console's high 32 bits
   (those of Lucia's root row, sp_player) and the low bits counting up from the highest GUID of that console in any
@@ -48,8 +54,9 @@ CHECKED BEFORE AND AFTER (refused with FeatureError, nothing written)
   that character or not for that gun), gun_not_owned, no_base_kit, guid_overflow, bad_request, verify_failed.
 
 RISK: experimental. On a PS5 after title update 930.087.001 (30 Nov 2026) the clothing "Add everything" gives showed in
-the wardrobe once the save loaded, with 4,273 Items entries for Lucia. The other items, and whether they stay after the
-game saves and loads again, aren't tested yet.
+the wardrobe once the save loaded, with 4,273 Items entries for Lucia. The 1,466 PS5-kept garments stayed after the
+game loaded and saved again (2 Dec 2026). The other items, and whether they stay after the game saves and loads again,
+aren't tested yet.
 """
 import json
 from collections import Counter, defaultdict
@@ -58,6 +65,7 @@ import featurelib as fl
 import guns
 import itemcatalog
 import money
+import weaponunlocks
 
 FEATURE = 'items'
 SEC = money.SEC_INV
@@ -593,7 +601,199 @@ def apply(b, choice):
         log += [dict(x, what='completion', step=x.get('what')) if x.get('what') == 'compendium' else x for x in clog]
         out, klog = checklist.apply(out, {'overall': 'recompute'})
         log += [dict(x, what='completion', step=x.get('what'), label='100% completion') for x in klog]
+    # the unlock lists: every weapon variant the characters own at the state the game gives an owned one (15), so
+    # the weapon locker equips it (weaponunlocks.py; PS5-confirmed by Necrul)
+    out, ulog = weaponunlocks.after_edit(out)
+    log += ulog
     log[0]['bytes'] = len(out) - len(b)
+    return out, log
+
+
+# ---------------------------------------------------------------- removing shop cosmetics
+# Hair, make-up, nail polish, grillz and tattoos are the game's own shop items (the barber, the salon and the tattoo
+# parlour). "Add everything" used to fill a save with the whole catalogue of them, which stopped those shops working.
+# These are the only kinds remove() will take out: they are leaf rows in the main list (list 1) under the wardrobe
+# container, with no children of their own and no WearStatus column, so a row can be dropped without touching anything
+# a gun, a kit or a garment needs. remove() takes out exactly the chosen rows, renumbers the main list's Items indices
+# and leaves every other list, the ParentGuids and the history byte for byte, then checks all of that before it writes.
+REMOVABLE_KINDS = frozenset({'hair', 'makeup', 'nail_polish', 'toenail_polish', 'grillz', 'tattoo'})
+
+
+def _array_tokens(t, vs):
+    """The element tokens of the array value at vs, whether it is a bare [..] list or a typed-array object."""
+    if t[vs] == ord('['):
+        ve = fl.value_end(t, vs)
+        inner = t[vs + 1:ve - 1]
+        return inner.split(b',') if inner.strip() else []
+    _, toks = fl.typed_values(t, vs)
+    return toks
+
+
+def _rewrite_array(t, vs, tokens):
+    """Replace the elements of the array value at vs with tokens (a non-empty list)."""
+    if t[vs] == ord('['):
+        ve = fl.value_end(t, vs)
+        return t[:vs + 1] + b','.join(tokens) + t[ve - 1:]
+    span, _ = fl.typed_values(t, vs)
+    if span is None:
+        return fl.typed_append(t, vs, tokens)
+    s, e = span
+    return t[:s] + b','.join(tokens) + t[e:]
+
+
+def _items_after_removal(tokens, del_pos):
+    """The Items tokens with the deleted main-list rows gone and the rest of the main list's indices closed up."""
+    import bisect
+    dps = sorted(del_pos)
+    out = []
+    for tok in tokens:
+        e = int(tok)
+        ln, idx = e & 0xf, e >> 4
+        if ln == 1:
+            if idx in del_pos:
+                continue
+            out.append(b'%d' % (((idx - bisect.bisect_left(dps, idx)) << 4) | 1))
+        else:
+            out.append(tok)
+    return out
+
+
+def _remove_edit(t, nth, inv, del_pos):
+    """Drop the main-list rows at del_pos from the nth inventory: each main-list column loses those positions, and Items
+    loses their entries and renumbers the rest. Written from the last member to the first so every span found stays put."""
+    s, _ = fl.walk(t, fl.CODE, fl.key(SEC), K_INVS)
+    a, _ = fl.elements(t, s)[nth]
+    mem = fl.members(t, a)
+    if [k for k, _, _ in mem] != list(inv):
+        raise fl.FeatureError('items_layout')
+    dpset = set(del_pos)
+    L1 = LISTS[0]
+    for k, vs, ve in reversed(mem):
+        if k == money.K_ITEMS:
+            t = _rewrite_array(t, vs, _items_after_removal(_array_tokens(t, vs), dpset))
+        elif k == L1:
+            for ck, cvs, cve in reversed(fl.members(t, vs)):
+                toks = _array_tokens(t, cvs)
+                t = _rewrite_array(t, cvs, [tok for i, tok in enumerate(toks) if i not in dpset])
+    return t
+
+
+def _remove_verify(old_inv, new_inv, who, del_pos):
+    """The new inventory is the old one with exactly the main-list rows at del_pos gone: Items renumbered, every other
+    list, ParentGuids, history and column untouched, and the game's own rules still hold."""
+    guns._view(new_inv, who)
+    if list(new_inv) != list(old_inv):
+        raise fl.FeatureError('verify_failed')
+    L1 = LISTS[0]
+    for k in old_inv:
+        if k in (L1, money.K_ITEMS):
+            continue
+        if new_inv[k] != old_inv[k]:
+            raise fl.FeatureError('verify_failed')
+    dp = set(del_pos)
+    if list(old_inv[L1]) != list(new_inv[L1]):
+        raise fl.FeatureError('verify_failed')
+    for ck in old_inv[L1]:
+        ov, nv = _column(old_inv[L1][ck]), _column(new_inv[L1][ck])
+        if nv != [x for i, x in enumerate(ov) if i not in dp]:
+            raise fl.FeatureError('verify_failed')
+    oi, ni = _column(old_inv[money.K_ITEMS]), _column(new_inv[money.K_ITEMS])
+    if [int(x) for x in _items_after_removal([b'%d' % e for e in oi], dp)] != ni:
+        raise fl.FeatureError('verify_failed')
+
+
+def removable_status(b):
+    """What each character has of the shop cosmetics remove() can take out: {who: {'items': [<8 hex>], 'count', 'byKind'}}
+    or {'problem': code}. Read only."""
+    try:
+        _, invs = guns._inventories(fl.Save(b).text(SEC))
+    except (fl.FeatureError, money.SaveError, ValueError, KeyError, TypeError, IndexError):
+        return {w: {'problem': 'items_layout'} for w, _, _ in CHARACTERS}
+    out = {}
+    for who, _, nth in CHARACTERS:
+        try:
+            v = guns._view(invs[nth], who)
+        except (fl.FeatureError, IndexError, KeyError, TypeError):
+            out[who] = {'problem': 'items_layout'}
+            continue
+        rows = [r for r in v['rows'] if r['list'] == 1 and ITEMS.get(r['item'], {}).get('k') in REMOVABLE_KINDS]
+        out[who] = {'items': ['%08x' % r['item'] for r in rows], 'count': len(rows),
+                    'byKind': dict(Counter(ITEMS[r['item']]['k'] for r in rows))}
+    return out
+
+
+def remove_choice(b, who=None):
+    """The remove choice that takes out every shop cosmetic one character (or both, who None) has, read from save b."""
+    st = removable_status(b)
+    return {'remove': [{'owner': w, 'item': i} for w, info in st.items()
+                       if who in (None, w) and 'items' in info for i in info['items']]}
+
+
+def remove(b, choice):
+    """choice: {'remove': [{'owner': 'lucia' | 'jason', 'item': '<8 hex>'}]} -> (new bytes, log). Only hair, make-up, nail
+    polish, grillz and tattoos can be removed (REMOVABLE_KINDS); anything else is refused. A row the character doesn't have
+    is skipped. Every change is checked against the row it removes before it is written."""
+    if not isinstance(choice, dict) or set(choice) - {'remove'} or not isinstance(choice.get('remove', []), list):
+        raise fl.FeatureError('bad_request')
+    targets = defaultdict(set)
+    for e in choice.get('remove') or []:
+        if not isinstance(e, dict) or set(e) - {'owner', 'item'} or e.get('owner') not in NTH:
+            raise fl.FeatureError('bad_request')
+        item = _hex(e.get('item'))
+        c = ITEMS.get(item)
+        if c is None or c['k'] not in REMOVABLE_KINDS or WHO_CODE[e['owner']] not in c['c']:
+            raise fl.FeatureError('not_offered')
+        targets[e['owner']].add(item)
+    if not any(targets.values()):
+        return b, []
+    s = fl.Save(b)
+    t = s.text(SEC)
+    top, invs = guns._inventories(t)
+    plans = {}                                                   # who -> (sorted del positions, kind counts)
+    for who, want in targets.items():
+        inv = invs[NTH[who]]
+        v = guns._view(inv, who)
+        parents = {r['parent_guid'] for r in v['rows'] if r['parent_guid'] != r['guid']}
+        del_pos, removed, del_rows = [], Counter(), []
+        for r in v['rows']:
+            if r['list'] == 1 and r['item'] in want:
+                if r['guid'] in parents:                         # a cosmetic is a leaf; never pull one out from under a child
+                    raise fl.FeatureError('items_layout')
+                del_pos.append(r['pos'])
+                del_rows.append(r)
+                removed[ITEMS[r['item']]['k']] += 1
+        if del_pos:
+            # every ParentGuids entry must still have a row under it after the removal (never orphan the wardrobe
+            # container). On a real save its body and clothing rows keep it; refuse rather than leave a damaged save.
+            gone = {(r['list'], r['pos']) for r in del_rows}
+            still = {r['parent'] for r in v['rows'] if (r['list'], r['pos']) not in gone}
+            if len(still) != len(_column(inv[money.K_PARENTS])):
+                raise fl.FeatureError('items_layout')
+            plans[who] = (sorted(set(del_pos)), removed)
+    if not plans:
+        return b, []
+    t2 = t
+    for who in sorted(plans, key=lambda w: -NTH[w]):             # Jason's inventory comes later in the text: it goes first
+        t2 = _remove_edit(t2, NTH[who], invs[NTH[who]], plans[who][0])
+    top2, invs2 = guns._inventories(t2)
+    if len(invs2) != len(invs) or {k: v for k, v in top2.items() if k != K_INVS} != {k: v for k, v in top.items() if k != K_INVS}:
+        raise fl.FeatureError('verify_failed')
+    log = []
+    for i, (a, z) in enumerate(zip(invs, invs2)):
+        who = next((w for w, n in NTH.items() if n == i), None)
+        if who not in plans:
+            if a != z:
+                raise fl.FeatureError('verify_failed')
+            continue
+        del_pos, removed = plans[who]
+        _remove_verify(a, z, who, del_pos)
+        n_old = len(_column(a[money.K_ITEMS]))
+        log.append({'what': 'items', 'label': 'Items removed (%s)' % NAME[who], 'from': '', 'to': sum(removed.values()),
+                    'character': who, 'removed': dict(removed), 'rows': len(del_pos), 'items': [n_old, n_old - len(del_pos)]})
+    s.set_text(SEC, t2)
+    out = s.build()
+    if log:
+        log[0]['bytes'] = len(out) - len(b)
     return out, log
 
 
