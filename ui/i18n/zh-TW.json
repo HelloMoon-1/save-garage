@@ -1,4 +1,10 @@
 {
+  "Preview": "預覽",
+  "Already on this car": "這輛車已裝備",
+  "Already holds another part": "已裝備其他零件",
+  "Search": "搜尋",
+  "View": "檢視",
+  "Category": "類別",
   "Use Japan if the receiving account’s region is missing": "接收賬號為日服：缺少地區記錄時使用日本（僅本次回傳）",
   "Complete individual results": "補全逐項成績",
   "Writes individual results and counters. In-game rewards need testing.": "寫入每項成績並更新總數，遊戲內獎勵仍需實測。",
