@@ -43,7 +43,7 @@ def status(data):
     try:
         _, _, value = locate(fl.Save(data))
         return 'set' if value == 15 else 'available'
-    except (KeyError, TypeError, ValueError, IndexError, fl.savedit.SaveError):
+    except (KeyError, TypeError, ValueError, IndexError, fl.money.SaveError, fl.savedit.SaveError):
         return 'unavailable'
 
 

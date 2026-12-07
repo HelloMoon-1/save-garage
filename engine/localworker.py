@@ -47,7 +47,7 @@ MAX_UNPACKED = 512 * 1024 * 1024            # bytes a result archive may unpack 
 MAX_ENTRIES = 4096                          # entries in a result archive
 CHUNK = 64 * 1024                           # bytes read or written at a time
 CONNECT_TIMEOUT = 5                         # seconds to connect and be greeted (GarlicTransfer's wait)
-JOB_TIMEOUT = 600                           # seconds a whole job may take (garlic.py waits as long for a GarlicSaves job)
+JOB_TIMEOUT = 600                           # seconds a whole job may take on the local worker
 KEY_TIMEOUT = 28                            # seconds a key request may take (Garlic.derive's: the transfer code waits 30)
 CHECK_TIMEOUT = 3                           # seconds check() gives each port
 SAFE_INTEGER = 2 ** 53 - 1                  # the largest size a frame carries exactly (JavaScript's Number.isSafeInteger)
@@ -69,6 +69,11 @@ class LocalWorkerError(garlic.GarlicError):
 class LocalNetworkError(LocalWorkerError, garlic.NetworkError):
     """No connection to the local worker, or it broke or closed before the end: engine/app.py takes it as it takes
     garlic.NetworkError (no answer from GarlicSaves). Its text starts with 'network: '."""
+
+
+class LocalJobFailed(LocalWorkerError, garlic.JobFailed):
+    """The helper ran the job and reported it failed (status 'failed'): engine/app.py takes it as it takes
+    garlic.JobFailed, a problem with this one file only."""
 
 
 def valid_host(host):
@@ -325,7 +330,7 @@ def run_job(host, port, operation, params, archive, result, on_status=None, on_l
                 elif kind == 'status':
                     status = msg.get('status')
                     if status == 'failed':
-                        raise LocalWorkerError('local worker: %s' % (_text(msg.get('error')) or 'the job failed'))
+                        raise LocalJobFailed('local worker: %s' % (_text(msg.get('error')) or 'the job failed'))
                     if status == 'running':
                         continue
                     if status != 'done':

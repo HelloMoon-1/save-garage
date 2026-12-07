@@ -15,6 +15,7 @@ import hmac
 import os
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 import garlic
@@ -119,3 +120,291 @@ class RelayWorker:
             return {'ok': False, 'error': 'no_token'}
         except Exception as e:
             return {'ok': False, 'error': type(e).__name__}
+
+
+# ---------------------------------------------------------------- Save Garage's backup service for the save crypto
+# When GarlicSaves can't decrypt, encrypt or re-sign a save (busy, down or unreachable), or the job has waited three
+# minutes in its queue, an official build can have the same job done by savegarage.dev's relay instead (POST
+# /relay/crypt), which runs it on the maintainer's worker console.
+# Unlike the key relay above, this one carries the save: the encrypted image (decrypt, re-sign) or the edited save's
+# folder (encrypt), and for encrypt and re-sign the PSN account ID the save is signed for, as GarlicSaves gets them.
+# The relay keeps them in memory for the length of the request only. The user can switch it off (config.json
+# "backupService": false); engine/app.py only uses it with a GarlicSaves sign-in, through garlic.FailoverGarlic, never on
+# its own.
+CRYPT_URL = os.environ.get('SAVEGARAGE_RELAY_CRYPT_URL') or 'https://savegarage.dev/relay/crypt'
+# Whether the backup service is free (1.51.0): GET /relay/status, answered without a token and without anything of a
+# save: {"crypt": "idle" | "queued" | "busy" | "down" | "off"}. garlic.FailoverGarlic asks it, at most every 10 s and
+# only once a hedge is due, so a backup try goes out only while the service's one console is free.
+STATUS_URL = os.environ.get('SAVEGARAGE_RELAY_STATUS_URL')
+STATES = ('idle', 'queued', 'busy', 'down', 'off')
+NAME_RE = __import__('re').compile(r'[A-Za-z0-9_][A-Za-z0-9_-]{0,63}\Z')    # an image's name, as the relay takes it
+ACCOUNT_RE = __import__('re').compile(r'[0-9A-Fa-f]{16}\Z')
+CODE_RE = __import__('re').compile(rb'[a-z_]{1,32}\Z')                     # the relay's one-word reason, if it gave one
+
+
+def crypt_message(op, name, account, when, digest):
+    """What a crypt request's signature covers (the relay's crypt_message): the operation, the image's name, the account,
+    the time and the SHA-256 of the body."""
+    return ('sg-crypt-v1\n%s\n%s\n%s\n%s\n%s' % (op, name, account, when, digest)).encode('ascii')
+
+
+class BackupError(garlic.GarlicError):
+    """Save Garage's backup service turned the request down or couldn't finish it. Its text is fixed words, the HTTP
+    status and the relay's one-word reason only."""
+
+
+class BackupJobFailed(BackupError, garlic.JobFailed):
+    """The worker ran the job and it failed: about this one file, as garlic.JobFailed is."""
+
+
+class BackupUnavailable(BackupError, garlic.Unavailable):
+    """The backup service is busy (its queue is full, or this computer has asked too often) or its worker is down."""
+
+    def __init__(self, status, why='unavailable'):
+        garlic.GarlicError.__init__(self, "Save Garage's backup service is %s (HTTP %d)" % (why, status))
+        self.status = status
+
+
+class BackupNetworkError(BackupError, garlic.NetworkError):
+    """No answer from the backup service at all. Its text starts with 'network: '."""
+
+
+class RelayCrypto:
+    """decrypt, encrypt and resign through savegarage.dev's backup service, with the signatures and answers of
+    localworker.LocalWorker and garlic.Garlic, so garlic.FailoverGarlic can use it as its fallback. Needs the official
+    build's relay token; without it every call raises garlic.NotSignedIn and nothing is sent. Uses curl, as garlic.py
+    does; the headers (the account ID among them) go to curl on its standard input, never on its command line."""
+    SERVICE = "Save Garage's backup service"
+    STOPPABLE = True                # its jobs take stop= (a threading.Event): set, the request is cut at once
+    STATUS_TIMEOUT = 5
+    CONNECT_TIMEOUT = 10
+    TIMEOUT = 300                   # seconds for one whole request: sending the save, the job and the answer
+    BUSY_TRIES = 4                  # tries in all while the service says it is busy (with a Retry-After it can wait for)
+    BUSY_WAIT = 60                  # the longest Retry-After it waits for
+
+    def __init__(self, url=None, token=None, version='', sleep=time.sleep):
+        self.url = (url or CRYPT_URL).rstrip('/')
+        self.token = token if token is not None else load_token()
+        self.version = version
+        self.sleep = sleep
+        self.curl = (os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'curl.exe')
+                     if os.name == 'nt' else __import__('shutil').which('curl') or 'curl')
+
+    def available(self):
+        return bool(self.token)
+
+    def reachable(self):
+        """Whether it can be used (an official build). Nothing is sent to find out."""
+        return self.available()
+
+    def status_url(self):
+        if STATUS_URL:
+            return STATUS_URL
+        base = self.url[:-len('/crypt')] if self.url.endswith('/crypt') else self.url.rsplit('/', 1)[0]
+        return base + '/status'
+
+    def status(self):
+        """The service's state now: 'idle' (a job would start at once), 'queued' (a job is running, one would wait),
+        'busy' (its queue is full), 'down' (its worker isn't answering), 'off', or 'unknown' when it can't be told (no
+        token, no answer, an older relay without the endpoint, too many asks). Sends no token and nothing of a save."""
+        if not self.token:
+            return 'unknown'
+        cmd = [self.curl, '-q', '-sS', '-m', str(self.STATUS_TIMEOUT), '--connect-timeout', str(self.STATUS_TIMEOUT),
+               '-H', 'Accept: application/json', '-o', '-', '-w', r'\n%{http_code}', self.status_url()]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=self.STATUS_TIMEOUT + 5, creationflags=NOWIN)
+        except (subprocess.SubprocessError, OSError):
+            return 'unknown'
+        out, _, code = r.stdout.rpartition(b'\n')
+        if r.returncode != 0 or code.strip() != b'200':
+            return 'unknown'
+        try:
+            v = __import__('json').loads(out[:4096]).get('crypt')
+        except (ValueError, AttributeError):
+            return 'unknown'
+        return v if v in STATES else 'unknown'
+
+    # ---- the three jobs
+    # busy_tries: tries in all while the service says it is busy, BUSY_TRIES unless given. garlic.FailoverGarlic gives 1
+    # when it tries the service early, while GarlicSaves still has the job queued: a busy answer then ends the try at once.
+    def decrypt(self, image_path, out_dir, on_status=None, *, busy_tries=None, stop=None):
+        """Encrypted image -> extracted into out_dir; returns the top-level folder (as Garlic.decrypt)."""
+        import localworker
+        name = self._name(image_path)
+        os.makedirs(out_dir, exist_ok=True)
+        base = os.path.join(out_dir, '.%s.backup-%s' % (name, uuid.uuid4().hex))
+        result, staged = base + '.zip', base + '.d'
+        try:
+            self._call('decrypt', image_path, 'application/octet-stream', name, '', result, on_status, busy_tries, stop)
+            try:
+                return localworker._extract(result, out_dir, staged)
+            except localworker.LocalWorkerError as e:
+                raise BackupError(str(e).replace('local worker', 'backup service')) from None
+        finally:
+            localworker._remove(result, staged)
+
+    def encrypt(self, workspace_zip, account_id_hex, out_path, on_status=None, *, busy_tries=None, stop=None):
+        """The workspace ZIP of a decrypted save's folder -> the encrypted image for account_id_hex, at out_path."""
+        return self._image('encrypt', workspace_zip, 'application/zip', '', account_id_hex, out_path, on_status, busy_tries,
+                           stop)
+
+    def resign(self, image_path, account_id_hex, out_path, on_status=None, *, busy_tries=None, stop=None):
+        """An encrypted image -> the same save signed for another PSN account, at out_path."""
+        return self._image('resign', image_path, 'application/octet-stream', self._name(image_path), account_id_hex,
+                           out_path, on_status, busy_tries, stop)
+
+    @staticmethod
+    def _name(path):
+        name = os.path.basename(path)
+        if not NAME_RE.match(name):
+            raise BackupError("backup service: the save's file name isn't one it takes")
+        return name
+
+    def _image(self, op, src, ctype, name, account, out_path, on_status, busy_tries=None, stop=None):
+        if not isinstance(account, str) or not ACCOUNT_RE.match(account):
+            raise BackupError('backup service: the account ID must be 16 hex digits')
+        folder = os.path.dirname(os.path.abspath(out_path))
+        os.makedirs(folder, exist_ok=True)
+        base = os.path.join(folder, '.%s.backup-%s' % (os.path.basename(out_path), uuid.uuid4().hex))
+        result = base + '.bin'
+        try:
+            self._call(op, src, ctype, name, account, result, on_status, busy_tries, stop)
+            with open(result, 'rb') as f:
+                head = f.read(2)
+            if os.path.getsize(result) < 0x1000 or head == b'PK':
+                raise BackupError('backup service: the %s result is not a save image' % op)
+            os.replace(result, out_path)
+            return out_path
+        finally:
+            try:
+                os.remove(result)
+            except OSError:
+                pass
+
+    # ---- the request
+    def _call(self, op, src, ctype, name, account, dest, on_status, busy_tries=None, stop=None):
+        """POST the file src to the relay, signed, and leave a 200's body at dest. Waits and tries again while the relay
+        says it is busy (up to busy_tries or BUSY_TRIES tries, BUSY_WAIT seconds a wait); raises the Backup* errors
+        otherwise. stop, when set, cuts the request or the wait at once (garlic.Cancelled)."""
+        tries = max(1, busy_tries or self.BUSY_TRIES)
+        if not self.token:
+            raise garlic.NotSignedIn()
+        h = hashlib.sha256()
+        with open(src, 'rb') as f:
+            for part in iter(lambda: f.read(1024 * 1024), b''):
+                h.update(part)
+        digest = h.hexdigest()
+        for attempt in range(1, tries + 1):
+            if on_status:
+                on_status("sent to Save Garage's backup service")
+            if stop is not None and stop.is_set():
+                raise garlic.Cancelled()
+            status, headers, body = self._post(op, src, ctype, name, account, digest, dest, stop)
+            if status == 200:
+                if on_status:
+                    on_status("done by Save Garage's backup service")
+                return
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+            code = body.strip() if CODE_RE.match(body.strip()) else b''
+            wait = retry_after(headers.get('retry-after'))
+            if status in (429, 503) and code in (b'busy', b'rate_limited') and wait is not None \
+                    and wait <= self.BUSY_WAIT and attempt < tries:
+                if on_status:
+                    on_status("Save Garage's backup service is busy, trying again in %d s" % wait)
+                if stop is None or self.sleep is not time.sleep:
+                    self.sleep(wait)
+                elif stop.wait(wait):
+                    raise garlic.Cancelled()
+                if stop is not None and stop.is_set():
+                    raise garlic.Cancelled()
+                continue
+            raise self._error(status, code.decode('ascii'))
+
+    @staticmethod
+    def _error(status, code):
+        if status == 429:
+            return BackupUnavailable(status, 'busy (too many requests from this computer)')
+        if status == 503:
+            return BackupUnavailable(status, 'busy' if code == 'busy' else 'switched off' if code == 'off' else 'unavailable')
+        if status in (502, 504):
+            return BackupUnavailable(status, "unavailable (its worker didn't finish the job)")
+        if status == 422:
+            return BackupJobFailed('backup service: the job failed (%s)' % (code or 'HTTP 422'))
+        if status in (401, 403):
+            return BackupError('backup service: refused this build (HTTP %d)' % status)
+        return BackupError('backup service: refused the request (HTTP %d%s)' % (status, ', ' + code if code else ''))
+
+    def _post(self, op, src, ctype, name, account, digest, dest, stop=None):
+        """One signed POST. Returns (status, headers with lower-case names, body of a non-200, at most 64 bytes)."""
+        when = int(time.time())
+        auth = hmac.new(bytes.fromhex(self.token), crypt_message(op, name, account, when, digest), hashlib.sha256).hexdigest()
+        conf = ['header = "Content-Type: %s"' % ctype, 'header = "Expect:"', 'header = "X-SG-Op: %s"' % op,
+                'header = "X-SG-Time: %d"' % when, 'header = "X-SG-Auth: %s"' % auth,
+                'header = "X-SG-Ver: %s"' % ''.join(c for c in (self.version or '')[:16] if c.isalnum() or c in '.-')]
+        if name:
+            conf.append('header = "X-SG-Name: %s"' % name)
+        if account:
+            conf.append('header = "X-SG-Account: %s"' % account)
+        cmd = [self.curl, '-q', '-sS', '-m', str(self.TIMEOUT), '--connect-timeout', str(self.CONNECT_TIMEOUT),
+               '-X', 'POST', '--data-binary', '@' + str(src), '-D', '-', '-o', str(dest), '-w', r'\n%{http_code}',
+               '-K', '-', self.url]
+        try:
+            out, err, returncode = run_stoppable(cmd, ''.join(c + '\n' for c in conf).encode('ascii'), self.TIMEOUT + 15, stop)
+        except (subprocess.SubprocessError, OSError) as e:
+            raise BackupNetworkError('network: backup service: ' + type(e).__name__) from None
+        if returncode != 0:
+            raise BackupNetworkError('network: backup service: curl %d' % returncode)
+        out, _, code = out.rpartition(b'\n')
+        headers, m = {}, garlic.Garlic.HEAD.match(out)
+        while m:                                # the last response's headers count (a 100 Continue can come first)
+            headers = {}
+            for line in m.group(0).splitlines()[1:]:
+                k, colon, v = line.partition(b':')
+                if colon:
+                    headers[k.strip().lower().decode('latin-1')] = v.strip().decode('latin-1')
+            out = out[m.end():]; m = garlic.Garlic.HEAD.match(out)
+        status = int(code) if code.strip().isdigit() else 0
+        body = b''
+        if status != 200:
+            try:
+                with open(dest, 'rb') as f:
+                    body = f.read(64)
+            except OSError:
+                pass
+        return status, headers, body
+
+
+def retry_after(value):
+    return garlic.retry_after(value)
+
+
+def run_stoppable(cmd, stdin, timeout, stop=None):
+    """subprocess.run(cmd) with stdin, its output captured, ended at `timeout` seconds (subprocess.TimeoutExpired) or as
+    soon as stop is set (the process is killed, garlic.Cancelled). Returns (stdout, stderr, return code)."""
+    if stop is None:
+        r = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout, creationflags=NOWIN)
+        return r.stdout, r.stderr, r.returncode
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
+    box = {}
+
+    def talk():
+        try:
+            box['out'] = p.communicate(stdin)
+        except Exception as e:                  # the process was killed under it
+            box['error'] = e
+    t = __import__('threading').Thread(target=talk, daemon=True)
+    t.start()
+    end = time.monotonic() + timeout
+    while t.is_alive():
+        if stop.wait(0.1):
+            p.kill(); t.join(5)
+            raise garlic.Cancelled()
+        if time.monotonic() > end:
+            p.kill(); t.join(5)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+    if 'out' not in box:
+        raise subprocess.SubprocessError('curl ended without its output')
+    return box['out'][0], box['out'][1], p.returncode

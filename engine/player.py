@@ -16,8 +16,19 @@ WHAT IT CHANGES (each value is replaced in place after its old token is checked;
   Inventory, are read for the vest state and written only by 'wear the vest'.
 
   * Special meter: attribute slot 24 raised to 100. Raise only.
-  * Skills: attribute slots 9, 10, 13, 14, 15, 19, 20 and 35 raised to a chosen value up to 99. Raise only.
-  * Criminal profile: set to a value from -100 to 0.25, written as the game writes it (float32, six decimals).
+  * Skills: attribute slots 9, 10, 13, 15, 19, 20 and 35 raised to a chosen value up to 99. Raise only. Up to 1.53.1
+    slot 14 was one of them; it is BodyWeight, the body fat the game works out from the body value (levels.py THE
+    LOOK), so a skills edit no longer writes it: on 27 Nov the game set a raised 14 back from 99 to 40 while the
+    other skill slots kept 99, and a 99 there fought the weight the World tab writes.
+  * Criminal profile: set to a value from -100 to +4, written as the game writes it (float32, six decimals). The page
+    offers the two profiles a PS5 has shown for a score (PROFILES): Professional (+4) and Hardened (-25). The level
+    $0x5a5b3473 next to it is read (profileLevel) and written only by the override below.
+  * Criminal profile override ('profileForce', per character, 1.51.0): for a character whose profile level is above 0
+    (the breaking points: at 3 the profile is Irredeemable for good, and setting the score alone leaves it there), sets
+    the level back to PROFILE_FORCE_LEVEL (0, what every save without a breaking point holds and what Neon Tide's
+    editor writes for Professional) and the score to the profile picked with it, or Professional (+4) when none is
+    picked. Experimental and not tested on a PS5: the game may hold the profile through something not in the save, or
+    count the breaking points again. Refused for a character at level 0 (profile_not_held) or with an unreadable level.
   * Relationship: write a 0–100 score and its estimated level together while both story switches are off.
     The stored script bounds are retained as metadata.
   * Relationship override ('relationshipForce'): for a save where the story has locked or switched the relationship off
@@ -35,6 +46,21 @@ WHAT IT CHANGES (each value is replaced in place after its old token is checked;
     $0xcabbe057, the entry's resolved per-component render cache: the game rebuilds that at a wardrobe, and whether it
     rebuilds it from the outfit on load (showing the armour) or needs a wardrobe visit first is the open PS5 question. A
     vest kept only in the locker (no wardrobe row) can't be equipped here and is refused (no_vest).
+  * Remove body armour ('removeVest', issue #95): the game treats the vest as a permanent wardrobe item, so its colour
+    can't be changed. This takes the character back to the state of a save from before its first vest, so the player
+    can get a new vest in the game and pick its colour. Three parts, all checked and verified before anything is kept:
+      - Inventory: every vest row, worn or stored in the locker, is taken out (items.remove_vests; the evidence and
+        the byte-exact row removal are described there). Nothing else in any inventory changes.
+      - The outfit the character has on: a vest among its IncludedKits (the second mark of a worn vest, which 'wear the
+        vest' appends) is taken out, so no outfit is left wearing a vest that no longer exists. Every other kit stays
+        byte for byte. Other saved outfits are left alone: the game's saved outfits and ScriptOutfits name garments
+        the character doesn't own all the time (the game's costume outfits; ScriptOutfits in 21 of 22 saves).
+      - The armour: every ArmourParts fArmour and fMaxArmour becomes 0.000000 and bCachedArmourValues false, the state
+        every game-written save without a vest has (8 of 8 character states). The armour belongs to the vest, so none
+        is left on a vest that no longer exists. $0x8034969a must be false on every part (it always is), or the edit
+        is refused. $0xcabbe057, the outfit's render cache, is left as the game wrote it (as 'wear the vest' does).
+    A character with no vest rows, no armour and no vest in its outfit is left as it is, so a second run changes
+    nothing. It can't be combined with 'vest' or 'wear the vest' for the same character (bad_request).
 
 EVIDENCE FROM THE SAVES (15 game-written saves, 30 character states)
   * attributes has 37 ints in every save. Slots 9, 10, 13, 15, 19, 20 and 35 are 50 in every state and slot 14 is 40
@@ -43,10 +69,25 @@ EVIDENCE FROM THE SAVES (15 game-written saves, 30 character states)
     those are never changed here, and are read-only in the Save data browser. The names come from other editors
     (GarlicSaves, from a NinjaSaves before/after): skills, and the special ability meter for slot 24. GarlicSaves
     writes 99 to the skills and reports it tested in the game. The game's own names for the slots aren't known.
-  * The criminal profile runs from -100 (Lucia late in one playthrough) to +0.25; a new playthrough starts Lucia at
-    exactly -25. The game's text calls it the criminal profile, a temperament with the profiles Professional,
-    Hardened, Violent, Psycho and Irredeemable, shown in the Jason & Lucia menu. Which value gives which profile isn't
-    known.
+  * The criminal profile runs from -100 (Lucia late in one playthrough) to +0.25 in the owner's saves and +3 for both
+    characters in the "100%" save; a new playthrough starts Lucia at exactly -25. The game's text calls it the criminal
+    profile, a temperament with the profiles Professional, Hardened, Violent, Psycho and Irredeemable, shown in the
+    Jason & Lucia menu. Higher is better: someasshole's TwistIt research (1.50.0) read on a PS5 +4.0 as Professional,
+    the best profile, and -24.2, -25 and -27 as Hardened (Jason at -24.2 stayed Hardened in the save where Lucia's +4
+    read Professional). Where Hardened ends and the lower three begin isn't mapped, so only those two are offered.
+  * Next to it each character has a level $0x5a5b3473 (named by Neon Tide's editor, which writes 0 with +9 for
+    Professional): 0 in 63 distinct game-written saves of five playthroughs, and 3 for Lucia (at -100) in all 10 saves
+    of the owner's own playthrough from its 3 Dec autosave on: the playthrough whose Lucia stayed Irredeemable on the
+    PS5 at +4 (5 Dec) while Jason at level 0 turned Professional. In that same playthrough her level was still 0 at
+    -100 in "The End of the Road" (A6, 2 Dec); between the two Lucia's numnegativetemperamentevents went from 164 to
+    394 (Jason's stayed 48), so she broke during play, not through a story step. 1.51.0 compared every value of the
+    PlayerCharacter section and every ScriptFlow command (by Id) across all saves: the level is the only one that is
+    the same in all level-3 saves and different in all others, so no second value, story flag or per-chapter cap holds
+    the profile. The game text explains it: 'A psycho criminal profile puts you at risk of becoming irredeemable. If
+    you reach a breaking point you may want to reconsider your actions to avoid a permanent impact', the warnings
+    'Nearing Irredeemable' and 'Almost Irredeemable', and 'Lucia is now irredeemable. This is permanent and has a
+    lasting impact.' So the level counts the breaking points (1 and 2 are probably the two warnings, not seen in a save)
+    and 3 is Irredeemable, which the score alone can't undo. The browser keeps it read-only; the override writes it.
   * The relationship is 52 to 100. relationshipScriptCap is 69 (lower cap 22) early in each playthrough and 100 (0)
     later; relationshipLocked turns true later in the story; relationshipDisabled is always false.
   * Armour: part 1 is the vest's, with a maximum of 150 whenever it has armour; the other parts are always 0/0 and
@@ -61,12 +102,19 @@ EVIDENCE FROM THE SAVES (15 game-written saves, 30 character states)
 
 REFUSED (FeatureError, nothing written): attributes_layout (not exactly one attribute set per character, or not 37
   ints), relationship_locked, relationship_disabled, no_vest (no vest garment for the armour), out_of_range, bad_value,
-  bad_request, layout_changed, verify_failed.
+  bad_request, layout_changed, verify_failed; for removing body armour also armour_layout (a vest row, the armour or
+  the outfit worn now isn't laid out as the game writes it) and inventory_damaged.
 
-RISK: the special meter caution; skills, criminal profile and relationship experimental, none tested on a PS5 yet. The vest
+RISK: the special meter caution; skills experimental; relationship experimental. Criminal profile (risk 'profile', per
+character): a profile of +4 and of -25 read on a PS5 as Professional and Hardened in someasshole's tests. Save Garage's
+own write of +4 was tested on the owner's PS5 (5 Dec 2026, an end-of-story save): Jason then showed Professional
+('tested'), but Lucia still showed Irredeemable ('experimental'): her level was 3, so her profile is held by its
+breaking points, not by the story. The override ('profileForce', experimental) isn't tested on a PS5. The vest
 tested on a PS5 after title update 930.087.001 (30 Nov 2026): with the vest put on at a wardrobe, the armour showed.
 'Wear the vest' experimental: it writes the two marks a game-written worn vest has, but equipping in the save (rather than
-at a wardrobe) hasn't been PS5-tested, so the game may still need a wardrobe visit to show the armour.
+at a wardrobe) hasn't been PS5-tested, so the game may still need a wardrobe visit to show the armour. 'Remove body
+armour' tested on a PS5 (3 Dec 2026, the owner's save): with Jason's vests removed, a new vest could be bought and its
+colour picked (the point of issue #95).
 """
 import json
 import math
@@ -97,20 +145,29 @@ VEST = {'lucia': fl.joaat('garment_s01_armortorsomilitary_fr1_000_001'),
 VEST_SLOT = fl.joaat('slotid_wardrobe_armor_torso')             # the vest's wardrobe row (a locker's vests are elsewhere)
 N_ATTRS = 37
 METER_SLOT, METER_FULL = 24, 100
-SKILL_SLOTS = (9, 10, 13, 14, 15, 19, 20, 35)
+SKILL_SLOTS = (9, 10, 13, 15, 19, 20, 35)
 SKILL_MIN, SKILL_MAX = 1, 99
 SKILL_CHOICES = (60, 99)         # the most the game wrote in any save checked; what GarlicSaves writes
 # never changed here, and read-only in the Save data browser: the four capacity bars, kept twice (growth.py sets them on
 # the World tab, with their two stats rows), and the two running meters, which the game rewrites as it plays
 CAPACITY_SLOTS, METER_SLOTS = (0, 1, 2, 3, 30, 31, 32, 33), (17, 23)
-NEVER = CAPACITY_SLOTS + METER_SLOTS
-PROFILE_MIN, PROFILE_MAX, PROFILE_NEW_GAME = -100.0, 0.25, -25.0
+# BodyWeight (14) and the muscle slot (29): levels.py writes them with the body value on the World tab (THE LOOK)
+BODY_SLOTS = (14, 29)
+NEVER = CAPACITY_SLOTS + METER_SLOTS + BODY_SLOTS
+PROFILE_MIN, PROFILE_MAX, PROFILE_NEW_GAME = -100.0, 4.0, -25.0
+K_PROFILE_LEVEL = '$0x5a5b3473'                                 # the criminal profile's level (breaking points): the override writes it
+PROFILE_FORCE_LEVEL = 0            # a level without breaking points, as every save that was never irredeemable holds
+# the profiles the page offers: what a PS5 showed for a score (someasshole's TwistIt research, 1.50.0); the PS5 read
+# -24.2 to -27 as Hardened too ('seen'), and +4 is the highest score tested (higher is better: Professional is the best)
+PROFILES = (('professional', 'Professional', 4.0, (4.0, PROFILE_MAX)),
+            ('hardened', 'Hardened', -25.0, (-27.0, -24.2)))
 REL_FORCE_LEVEL = 4            # the top relationship level the game shows (4 of 4); the override maxes the value to the cap
 N_PARTS, VEST_PART, VEST_ARMOUR = 6, 1, 150.0
 KEYS = ('lucia', 'jason', 'relationship', 'relationshipForce')  # the World tab's edits handled here
-CHAR_KEYS = ('meter', 'skills', 'profile', 'vest', 'wearVest')
+CHAR_KEYS = ('meter', 'skills', 'profile', 'profileForce', 'vest', 'wearVest', 'removeVest')
 # why the Save data browser keeps the relationship's own fields read-only (see raw_rules)
 STORY_LIMIT = 'set by the story to limit the relationship'
+PROFILE_LEVEL_UNKNOWN = 'the criminal profile\'s breaking points (3: Irredeemable): use the World tab\'s override'
 # Local saves have (15,0), (25,1), (69,2), (72,2) and (81,2).
 # Estimate transitions halfway across the unsampled gaps, using 100 as the
 # endpoint for the fourth tier. These are editor estimates, not game constants.
@@ -369,7 +426,166 @@ def _active_kits(t, who):
         return None
 
 
+# ---------------------------------------------------------------- removing body armour (issue #95)
+def _vest_garments():
+    import items                                     # the vest garments and the row removal live with the inventory code
+    return items.VEST_GARMENTS
+
+
+def _active_outfit_kits(t, who):
+    """((start, end) of the IncludedKits array of the outfit `who` has on, [(start, end) of each kit in it], [the KitName
+    of each kit, None when it has none]); None when the entry or that outfit can't be located."""
+    try:
+        s, _ = fl.walk(t, fl.CODE, fl.key(LOOKS), K_OUTFITS)
+        if t[s] != ord('['):
+            return None
+        for es, _ in fl.elements(t, s):
+            if t[es] != ord('{'):
+                return None
+            m = _spans(t, es)
+            if '$key' not in m or _hash_of(t, m['$key']) != OUTFIT_KEY[who]:
+                continue
+            if K_ACTIVE not in m or K_SAVED not in m or t[m[K_SAVED][0]] != ord('['):
+                return None
+            active = _hash_of(t, m[K_ACTIVE])
+            recs = [r for r in (_spans(t, rs) for rs, _ in fl.elements(t, m[K_SAVED][0]))
+                    if '$key' in r and _hash_of(t, r['$key']) == active]
+            if active is None or len(recs) != 1 or K_KITS not in recs[0] or t[recs[0][K_KITS][0]] != ord('['):
+                return None
+            ks, ke = recs[0][K_KITS]
+            els = fl.elements(t, ks)
+            names = []
+            for a, _ in els:
+                if t[a] != ord('{'):
+                    return None
+                km = _spans(t, a)
+                names.append(_hash_of(t, km[K_KIT]) if K_KIT in km else None)
+            return (ks, ke), els, names
+        return None
+    except fl.FeatureError:
+        return None
+
+
+def _armour_off(lt, who, outfit):
+    """The LOOKS edits that take `who` back to the no-vest state: [((start, end), old token, new token)] and what they
+    do {'armour': kept armour before, 'inOutfit': a vest was in the outfit worn now}. outfit is _outfits()[who]. Refuses
+    armour_layout when the armour parts or the outfit worn now aren't as every game-written save has them."""
+    if not outfit or len(outfit['parts']) != N_PARTS:
+        raise fl.FeatureError('armour_layout')
+    swaps, armour = [], 0.0
+    zero = b'%.6f' % 0.0
+    for pm in outfit['parts']:
+        if lt[slice(*pm[K_PART_FLAG])] != b'false':
+            raise fl.FeatureError('armour_layout')           # $0x8034969a is false on every part of every game save
+        for k in (K_ARMOUR, K_MAX):
+            tok = lt[slice(*pm[k])]
+            if not _FLOAT.fullmatch(tok):
+                raise fl.FeatureError('armour_layout')
+            if k == K_ARMOUR:
+                armour += float(tok)
+            if float(tok) != 0.0:
+                swaps.append((pm[k], tok, zero))
+    cached = lt[slice(*outfit['cached'])]
+    if cached not in (b'true', b'false'):
+        raise fl.FeatureError('armour_layout')
+    if cached == b'true':
+        swaps.append((outfit['cached'], cached, b'false'))
+    kits = _active_outfit_kits(lt, who)
+    if kits is None:
+        raise fl.FeatureError('armour_layout')
+    (ks, ke), els, names = kits
+    vests = _vest_garments()
+    in_outfit = any(n in vests for n in names)
+    if in_outfit:                                          # the kits of the outfit worn now, without the vest, each byte for byte
+        kept = [lt[a:z] for (a, z), n in zip(els, names) if n not in vests]
+        swaps.append(((ks, ke), lt[ks:ke], b'[' + b','.join(kept) + b']'))
+    return swaps, {'armour': armour, 'inOutfit': in_outfit}
+
+
+def _parsed_hash(x):
+    if isinstance(x, dict):
+        x = x.get('$data')
+    if isinstance(x, str) and x[:2] == '0x':
+        return int(x, 16)
+    return x & fl.M32 if isinstance(x, int) else None
+
+
+def _looks_expected(old_lt, whos):
+    """The parsed PlayerAppearance payload removing body armour must produce, worked out from the parsed old one (not from
+    the text edits): for each character in whos every armour part 0 of 0, bCachedArmourValues false, and no vest among
+    the IncludedKits of the outfit it has on. Everything else as it was."""
+    import copy
+    exp = copy.deepcopy(fl.payload(old_lt, LOOKS))
+    vests = _vest_garments()
+    for ent in exp[K_OUTFITS]:
+        who = next((w for w, h in OUTFIT_KEY.items() if _parsed_hash(ent.get('$key')) == h), None)
+        if who not in whos:
+            continue
+        for part in ent[K_PARTS]:
+            part[K_ARMOUR] = 0.0
+            part[K_MAX] = 0.0
+        ent[K_CACHED] = False
+        active = _parsed_hash(ent[K_ACTIVE])
+        for rec in ent[K_SAVED]:
+            if _parsed_hash(rec.get('$key')) == active:
+                rec[K_KITS] = [k for k in rec[K_KITS] if _parsed_hash(k.get(K_KIT)) not in vests]
+    return exp
+
+
+def _remove_vests(s, whos, log):
+    """Remove body armour for the characters in whos, in the Save s (its Inventory and PlayerAppearance sections), and log
+    it. Inventory first (items.remove_vests, verified there), then the armour and the outfit worn now, each old token
+    checked as it is replaced; then the whole PlayerAppearance payload is checked against _looks_expected and every
+    character's vest must read no_vest. Nothing is kept unless all of it passes."""
+    import items
+    inv_txt, lt = s.text(money.SEC_INV), s.text(LOOKS)
+    try:
+        outfits = _outfits(lt)
+    except fl.FeatureError as e:
+        raise fl.FeatureError('armour_layout') from e
+    swaps, info = [], {}
+    for who in whos:
+        sw, info[who] = _armour_off(lt, who, outfits.get(who))
+        info[who]['changes'] = len(sw)
+        swaps += sw
+    inv2, removed = items.remove_vests(inv_txt, whos)
+    lt2 = lt
+    for (vs, ve), old, new in sorted(swaps, key=lambda x: -x[0][0]):   # the last span first keeps the others valid
+        if lt2[vs:ve] != old:
+            raise fl.FeatureError('verify_failed')
+        lt2 = lt2[:vs] + new + lt2[ve:]
+    if lt2 != lt:
+        if fl.payload(lt2, LOOKS) != _looks_expected(lt, whos):
+            raise fl.FeatureError('verify_failed')
+    outfits2, vests2 = _outfits(lt2), _vests(inv2)
+    for who in whos:
+        if _vest_state(lt2, outfits2.get(who), *vests2[who])[0] != 'no_vest':
+            raise fl.FeatureError('verify_failed')
+    for who, name in CHARACTERS:
+        if who not in whos:
+            continue
+        r = removed.get(who, {})
+        if not r and not info[who]['changes']:
+            continue                                       # nothing of a vest here (a second run): nothing to log
+        log.append({'what': 'world', 'label': 'Body armour removed (%s)' % name, 'from': r.get('vests', 0), 'to': 0,
+                    'character': who, 'vests': r.get('vests', 0), 'worn': bool(r.get('worn')) or info[who]['inOutfit'],
+                    'locker': r.get('locker', 0), 'armour': info[who]['armour'], 'items': r.get('items')})
+    if inv2 != inv_txt:
+        s.set_text(money.SEC_INV, inv2)
+    if lt2 != lt:
+        s.set_text(LOOKS, lt2)
+
+
 # ---------------------------------------------------------------- read
+def profile_tier(v):
+    """The profile a PS5 has shown for this score ('professional' or 'hardened', PROFILES), or None where it isn't
+    mapped yet."""
+    for key, _, _, (lo, hi) in PROFILES:
+        if lo <= v <= hi:
+            return key
+    return None
+
+
 def read(b):
     s = fl.Save(b)
     t, lt = s.text(CHAR), s.text(LOOKS)
@@ -387,10 +603,16 @@ def read(b):
         inv_txt = s.text(money.SEC_INV)
         vests, rows = _vests(inv_txt), _vest_rows(inv_txt)
     except (KeyError, ValueError, TypeError, IndexError, AttributeError):
-        vests, rows = {}, {}
+        vests, rows, inv_txt = {}, {}, None
+    try:
+        import items
+        vest_rows = items.vest_status(inv_txt) if inv_txt is not None else {}
+    except (fl.FeatureError, KeyError, ValueError, TypeError, IndexError, AttributeError):
+        vest_rows = {}
     chars = []
     for who, name in CHARACTERS:
-        c = {'key': who, 'name': name, 'meter': None, 'skills': None, 'profile': None, 'attributesProblem': set_problem}
+        c = {'key': who, 'name': name, 'meter': None, 'skills': None, 'profile': None, 'profileTier': None, 'profileLevel': None, 'profileHeld': False,
+             'attributesProblem': set_problem}
         if sets:
             try:
                 _, toks = _attributes(t, sets[who])
@@ -400,14 +622,33 @@ def read(b):
                 c['attributesProblem'] = str(e)
             try:
                 c['profile'] = float(_profile(t, sets[who])[1])
+                c['profileTier'] = profile_tier(c['profile'])
             except fl.FeatureError:
                 pass
+            lv = t[slice(*sets[who][K_PROFILE_LEVEL])] if K_PROFILE_LEVEL in sets[who] else b''
+            c['profileLevel'] = int(lv) if _INT.fullmatch(lv) else None
+            # held: breaking points counted (at 3 Irredeemable), which the score alone doesn't undo; the override can
+            c['profileHeld'] = c['profileLevel'] is not None and c['profileLevel'] != PROFILE_FORCE_LEVEL
         owns, on = vests.get(who, (None, None))
         state, armour, top = _vest_state(lt, outfits.get(who), bool(owns), on)
         # 'wear the vest' can put it on in the save only when it is off with its armour known (can_add or stored) and there
         # is a wardrobe row to equip (not a vest kept only in the locker)
         can_wear = state in ('can_add', 'stored') and rows.get(who) is not None
         c['vest'] = {'state': state, 'armour': armour, 'max': top, 'owned': owns, 'canWear': can_wear}
+        # remove body armour (issue #95): offered when the character has a vest row, kept armour or a vest in the outfit
+        # worn now, and the vests, the armour and that outfit are laid out as the game writes them
+        vr = vest_rows.get(who) or {'problem': 'armour_layout'}
+        problem = vr.get('problem')
+        if problem is None:
+            try:
+                sw, _ = _armour_off(lt, who, outfits.get(who))
+                anything = vr['vests'] or sw                        # a vest row, or armour or an outfit mark to clear
+            except fl.FeatureError as e:
+                problem, anything = str(e), state != 'no_vest'
+        else:
+            anything = state != 'no_vest'                       # a layout problem is shown only where there is a vest to remove
+        c['vest'].update({'vests': vr.get('vests'), 'locker': vr.get('locker'), 'worn': vr.get('worn'),
+                          'canRemove': problem is None and bool(anything), 'removeProblem': problem if anything else None})
         chars.append(c)
     rel = {'problem': 'layout_changed'}
     if root is not None:
@@ -421,9 +662,11 @@ def read(b):
             'meterSlot': METER_SLOT, 'meterFull': METER_FULL, 'skillSlots': list(SKILL_SLOTS), 'skillMin': SKILL_MIN,
             'skillMax': SKILL_MAX, 'skillChoices': list(SKILL_CHOICES), 'profileMin': PROFILE_MIN,
             'profileMax': PROFILE_MAX, 'profileNewGame': PROFILE_NEW_GAME, 'vestArmour': VEST_ARMOUR,
-            'relationshipForceLevel': REL_FORCE_LEVEL,
-            'risk': {'meter': 'caution', 'skills': 'experimental', 'profile': 'experimental', 'relationship': 'tested',
-                     'vest': 'tested', 'wearVest': 'experimental'}}
+            'profiles': [{'key': k, 'name': n, 'value': v, 'seen': list(r)} for k, n, v, r in PROFILES],
+            'relationshipForceLevel': REL_FORCE_LEVEL, 'profileForceLevel': PROFILE_FORCE_LEVEL,
+            'risk': {'profileForce': 'experimental', 'meter': 'caution', 'skills': 'experimental', 'profile': {'jason': 'tested', 'lucia': 'experimental'},
+                     'relationship': 'tested',
+                     'vest': 'tested', 'wearVest': 'experimental', 'removeVest': 'tested'}}
 
 
 # ---------------------------------------------------------------- apply
@@ -461,6 +704,10 @@ def _checked(edit):
             cc['profile'] = _number(c['profile'], False)
             if not PROFILE_MIN <= cc['profile'] <= PROFILE_MAX:
                 raise fl.FeatureError('out_of_range')
+        if c.get('profileForce') is not None:
+            if c['profileForce'] is not True:
+                raise fl.FeatureError('bad_request')
+            cc['profileForce'] = True
         if c.get('vest') is not None:
             if c['vest'] is not True:
                 raise fl.FeatureError('bad_request')
@@ -469,6 +716,10 @@ def _checked(edit):
             if c['wearVest'] is not True:
                 raise fl.FeatureError('bad_request')
             cc['wearVest'] = True
+        if c.get('removeVest') is not None:
+            if c['removeVest'] is not True or cc.get('vest') or cc.get('wearVest'):
+                raise fl.FeatureError('bad_request')        # removing the vest and giving it armour or putting it on contradict
+            cc['removeVest'] = True
         out[who] = cc
     if edit.get('relationship') is not None and edit.get('relationshipForce') is not None:
         raise fl.FeatureError('bad_request')             # setting a value and the override are two different edits
@@ -546,12 +797,27 @@ def apply(b, edit):
             if skills:
                 log.append({'what': 'world', 'label': 'Skills (%s)' % name, 'from': min(o for _, o, _ in skills),
                             'to': c['skills'], 'slots': [i for i, _, _ in skills]})
+        if c.get('profileForce'):                        # the override: the level back to 0, then the score below
+            target = c['profile'] if c.get('profile') is not None else PROFILES[0][2]    # Professional when none is picked
+            m = _sets(t, _root(t))[who]
+            lv = t[slice(*m[K_PROFILE_LEVEL])] if K_PROFILE_LEVEL in m else b''
+            if not _INT.fullmatch(lv):
+                raise fl.FeatureError('layout_changed')
+            if int(lv) != PROFILE_FORCE_LEVEL:
+                ls, le = m[K_PROFILE_LEVEL]
+                t = t[:ls] + b'%d' % PROFILE_FORCE_LEVEL + t[le:]
+                log.append({'what': 'world', 'label': 'Criminal profile level (%s)' % name, 'from': int(lv),
+                            'to': PROFILE_FORCE_LEVEL, 'forced': True})
+            elif _profile(t, m)[1] != profile_token(target):
+                raise fl.FeatureError('profile_not_held')        # nothing holds this profile: set the score on its own
+            c = dict(c, profile=target)
         if c.get('profile') is not None:
             (vs, ve), tok = _profile(t, _sets(t, _root(t))[who])
             new = profile_token(c['profile'])
             if new != tok:
                 t = t[:vs] + new + t[ve:]
-                log.append({'what': 'world', 'label': 'Criminal profile (%s)' % name, 'from': float(tok), 'to': float(new)})
+                log.append({'what': 'world', 'label': 'Criminal profile (%s)' % name, 'from': float(tok), 'to': float(new),
+                            **({'forced': True} if c.get('profileForce') else {})})
     if edit.get('relationshipForce'):
         root = _root(t)
         rel, _ = _relationship(t, root)
@@ -620,6 +886,9 @@ def apply(b, edit):
             inv_txt = je.put(inv_txt, path, b'true')
         if flags:
             s.set_text(money.SEC_INV, inv_txt)
+    remove_want = [who for who, _ in CHARACTERS if (edit.get(who) or {}).get('removeVest')]
+    if remove_want:                                  # remove body armour (issue #95): inventory rows, armour, the outfit worn now
+        _remove_vests(s, remove_want, log)
     if not log:
         return b, []
     return s.build(), log
@@ -641,10 +910,11 @@ def relationship_rule(txt, path):
 
 def attribute_rule(txt, path):
     """One element of a character's attributes: the special meter up to 100 and the skills up to 99, as on the World tab;
-    the capacity bars (which the World tab sets in all four places together) and the running meters read-only."""
+    the capacity bars (which the World tab sets in all four places together), the body's fat and muscle (written with
+    the body value, levels.py THE LOOK) and the running meters read-only."""
     if len(path) < 2 or path[-2] != '$data' or not isinstance(path[-1], int):
         return None
-    if path[-1] in CAPACITY_SLOTS:
+    if path[-1] in CAPACITY_SLOTS or path[-1] in BODY_SLOTS:
         return CAPACITY_SET
     if path[-1] in METER_SLOTS:
         return METER_RUNNING
@@ -665,6 +935,7 @@ def armour_rule(txt, path):
 
 def raw_rules():
     """{(section, key): rule} for savebrowse.FIELD_RULES."""
-    return {(CHAR, K_PROFILE): (PROFILE_MIN, PROFILE_MAX), (CHAR, K_REL): relationship_rule, (CHAR, K_ATTRS): attribute_rule,
+    return {(CHAR, K_PROFILE): (PROFILE_MIN, PROFILE_MAX), (CHAR, K_PROFILE_LEVEL): PROFILE_LEVEL_UNKNOWN,
+            (CHAR, K_REL): relationship_rule, (CHAR, K_ATTRS): attribute_rule,
             (CHAR, K_REL_CAP): STORY_LIMIT, (CHAR, K_REL_LOW): STORY_LIMIT, (CHAR, K_REL_LOCKED): STORY_LIMIT,
             (CHAR, K_REL_OFF): STORY_LIMIT, (LOOKS, K_ARMOUR): armour_rule, (LOOKS, K_MAX): (0.0, VEST_ARMOUR)}
