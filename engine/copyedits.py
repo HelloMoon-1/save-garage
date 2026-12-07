@@ -130,7 +130,8 @@ def _guns(dst, choice, skipped):
     if not choice or not isinstance(choice, dict):
         return {}
     import guns
-    chars = {c['key']: c for c in (guns.read(dst).get('characters') or [])}
+    rd = guns.read(dst)
+    chars = {c['key']: c for c in (rd.get('characters') or [])}
     out = {}
     seen = {'lucia': set(), 'jason': set()}
 
@@ -165,11 +166,23 @@ def _guns(dst, choice, skipped):
     copied = filter_bucket(choice.get('copy'), 'copyable', 'Copied guns (%s)', 'not_in_save')
     verified = filter_bucket(choice, 'offered', 'Guns (%s)', 'not_offered')
     exp = filter_bucket(choice.get('experimental'), 'experimental', 'Experimental guns (%s)', 'not_offered')
+    legend = filter_bucket(choice.get('legendary'), 'legendary', 'Legendary weapons (%s)', 'not_offered')
     out.update(verified)
+    if legend:
+        out['legendary'] = legend
     if exp:
         out['experimental'] = exp
     if copied:
         out['copy'] = copied
+    so = choice.get('standout')                     # 1.53.1: standout weapons, for both characters: the ones ready there
+    if so:
+        ready = [w['id'] for w in ((rd.get('standout') or {}).get('weapons') or []) if w.get('state') == 'ready']
+        keep = ready if so == 'all' else [i for i in so if i in ready] if isinstance(so, list) else []
+        dropped = 0 if so == 'all' else len(so) - len(keep) if isinstance(so, list) else 0
+        if dropped:
+            skipped.append({'part': 'guns', 'label': 'Standout weapons', 'why': 'not_offered', 'count': dropped})
+        if keep:
+            out['standout'] = keep
     return out
 
 
@@ -275,6 +288,7 @@ def _garage(dst, choice, skipped):
     exp_props = {p['id'] for p in r['properties'] if p['experimental']}
     have_models = {c['model'] for c in r['catalogue'] if c['owned']}
     have_editions = {e['model'] for e in r['editionCars'] if e['owned']}
+    exp_editions = {e['model'] for e in r['editionCars'] if e['experimental']}
     hexid = lambda x: ('%08x' % x) if isinstance(x, int) else str(x).lower().replace('0x', '')
     give = []
     for x in ((choice.get('properties') or {}).get('give') or []):
@@ -284,6 +298,9 @@ def _garage(dst, choice, skipped):
     adds = []
     for a in choice.get('add') or []:
         if not isinstance(a, dict) or 'model' not in a:
+            continue
+        if 'standout' in a:
+            skipped.append({'part': 'garage', 'label': 'Standout vehicles', 'why': 'standout_needs_spot'})
             continue
         a = {k: v for k, v in a.items() if k != 'spot'}
         m = hexid(a['model'])
@@ -295,9 +312,42 @@ def _garage(dst, choice, skipped):
         out['add'] = adds
     if give:
         out['properties'] = dict(choice.get('properties') or {}, give=give)
+    # the tracker removal (garage.py TRACKER REMOVAL) goes to a save it can still be written to: not one with Randy's
+    # mission done, the values in already, or no showroom contact yet. The red-tag repair (untag) and the tracker
+    # removal of one car (untrack) and the mods of a parked car (mods) name one save's own cars by record id, so like
+    # plates they are not copied, nor are moves (MOVING CARS: one save's cars and spots). A police
+    # look needs no experimental since 1.48.0 (PS5-tested)
+    if choice.get('tracker') is True:
+        if (r.get('tracker') or {}).get('state') == 'available':
+            out['tracker'] = True
+        else:
+            skipped.append({'part': 'garage', 'label': 'Tracker removal', 'why': 'tracker_' + str((r.get('tracker') or {}).get('state'))})
     if out and any(p in exp_props for p in give):
         out['experimental'] = True
+    # Keep the opt-in for experimental edition cars and added-car customizations that survive the copy.
+    if choice.get('experimental') is True and any(
+            (a.get('edition') and hexid(a['model']) in exp_editions)
+            or a.get('mods') or a.get('siren') or a.get('owner') for a in adds):
+        out['experimental'] = True
+    # 1.54.0 (GAME VARIANTS, POLICE SPEC): a car with only a game data record, a police look new in 1.54.0 and the police
+    # spec of a model no PS5 has shown it on keep the opt-in they were made with
+    if choice.get('experimental') is True and any(_garage_exp_add(garage, a) for a in adds):
+        out['experimental'] = True
     return out
+
+
+def _garage_exp_add(garage, a):
+    """True for an add only garage.py's experimental lets in since 1.54.0 (game data build, new police look, police spec)."""
+    try:
+        mh = int(str(a['model']).lower().replace('0x', ''), 16)
+        var = int(str(a['variant']).lower().replace('0x', ''), 16) if a.get('variant') else None
+    except (TypeError, ValueError):
+        return False
+    if a.get('policeSpec') and mh not in garage.POLICE_SPEC_PS5:
+        return True
+    if var is not None and garage.gpv.BY_KEY.get(var, {}).get('experimental'):
+        return True
+    return not a.get('police') and not a.get('edition') and (garage._donor(mh, False) or {}).get('source') == 'gamedata'
 
 
 def _try(dst, edits, limit=None):
@@ -396,8 +446,9 @@ def count(edits):
     n += len(edits.get('completion') or {})
     g = edits.get('guns') or {}
     n += sum(len(g.get(w) or []) for w in ('lucia', 'jason') if isinstance(g.get(w), list))
-    for sub in ('experimental', 'copy'):
+    for sub in ('experimental', 'copy', 'legendary'):
         n += sum(len(v) for v in (g.get(sub) or {}).values() if isinstance(v, list))
+    n += len(g.get('standout')) if isinstance(g.get('standout'), list) else 0
     n += len((edits.get('items') or {}).get('add') or [])
     n += sum(len(v) for v in (edits.get('consumables') or {}).values() if isinstance(v, list))
     n += sum(len(v) for v in (edits.get('missingAmmo') or {}).values() if isinstance(v, list))
@@ -405,6 +456,8 @@ def count(edits):
              (len(v.get('add')) if isinstance(v.get('add'), list) else 0) + len(v.get('clear') or [])   # {'add': [ids] | 'all', 'clear': [...]}
              for v in (edits.get('outfits') or {}).values() if isinstance(v, (list, dict)))
     ga = edits.get('garage') or {}
-    n += len(ga.get('add') or []) + len((ga.get('properties') or {}).get('give') or []) + len(ga.get('plates') or [])
+    n += len(ga.get('add') or []) + len((ga.get('properties') or {}).get('give') or []) + len(ga.get('plates') or []) + (ga.get('tracker') is True)
     n += sum(len(u.get('add') or []) for u in (ga.get('upgrades') or []) if isinstance(u, dict))
+    n += sum(len(m.get('set') or {}) for m in (ga.get('mods') or []) if isinstance(m, dict))
+    n += len(ga.get('sirens') or []) + len(ga.get('owners') or []) + len(ga.get('moves') or []) + len(ga.get('specs') or [])
     return n

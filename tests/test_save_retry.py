@@ -28,7 +28,8 @@ class SaveRetry(unittest.TestCase):
 
     def test_retry_button_applies_to_the_last_failed_slot_once(self):
         name = 'sdimg_SAVEDATASARC0005'
-        state = {'console': CONSOLE, 'session': '/example', 'selectionId': 'selected', 'localEdit': False}
+        state = {'console': CONSOLE, 'session': '/example', 'selectionId': 'selected', 'localEdit': False,
+                 'slots': [{'file': name}]}
         body = {'slot': name, 'selectionId': 'selected', 'retryOf': 7}
         def start(kind, fn):
             fn()

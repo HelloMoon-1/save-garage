@@ -31,8 +31,8 @@ KEPT = {'lucia': ['008ef27d', '0099f1ef', '00aa9854'], 'jason': ['01b8f8cf', '02
 def kept():
     """The PS5-kept garments as the catalogue has them: game-tagged clothing with a garment name and no game text, which
     the generated part of the catalogue never has together."""
-    return [e for e in itemcatalog.ITEMS if e['k'] == 'clothing' and e['tg'] == ['game'] and 't' not in e and NAME.fullmatch(e.get('n', ''))
-            and e['id'] in KEPT_IDS]
+    return [e for e in itemcatalog.ITEMS if e['k'] == 'clothing' and e['tg'] in (['game'], ['game', 'watch']) and 't' not in e
+            and NAME.fullmatch(e.get('n', '')) and e['id'] in KEPT_IDS]                # 'watch': the luxury watches (1.50.0)
 
 
 KEPT_IDS = set()
@@ -42,6 +42,10 @@ if os.path.exists(NOTES + 'garments-kept.json'):
 
 class Catalogue(unittest.TestCase):
     def test_entries(self):
+        # 1.50.0: garments of the game's own outfits (tag gamedata, tools/gen_gamewardrobe.py), Jason's police cap,
+        # uniform cap and duty shirt
+        GAMEDATA = {w: sum(1 for e in itemcatalog.ITEMS if 'gamedata' in e['tg'] and items.WHO_CODE[w] in e['c']) for w in ('lucia', 'jason')}
+        self.assertEqual(GAMEDATA, {'lucia': 0, 'jason': 4})                     # 4: Jason Blue Surgeon Gloves (1.51.0)
         self.assertIn('PS5-KEPT GARMENTS: 1,466', itemcatalog.__doc__)
         ids = [e['id'] for e in itemcatalog.ITEMS]
         self.assertEqual(len(ids), len(set(ids)))
@@ -54,7 +58,7 @@ class Catalogue(unittest.TestCase):
             self.assertEqual((e['k'], e['l'], e['c'], e['tg']), ('clothing', 4, items.WHO_CODE[who], ['game']))
             self.assertEqual('%08x' % J(e['n']), g)
             self.assertNotIn('t', e)                                                 # no display text shipped
-        self.assertEqual((len(items.clothing_ids('lucia')), len(items.clothing_ids('jason'))), (1384 + 839, 1457 + 627))
+        self.assertEqual((len(items.clothing_ids('lucia')), len(items.clothing_ids('jason'))), (1384 + 839, 1458 + 627 + GAMEDATA['jason']))   # 1458: the Senator mask (1.49.0)
 
     @unittest.skipUnless(KEPT_IDS, 'the research notes are not on this machine')
     def test_against_the_notes(self):

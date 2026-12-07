@@ -54,6 +54,8 @@ CASH_SLOT = joaat('slotid_currency_cash_20000')         # 4163145158
 PENDING_ACCOUNT = 0x72151ac3                            # BuckMe pending account under slotid_banks (holds currency_cash directly)
 PENDING_SLOT = joaat('slotid_currency')                 # 0xce548cf5: slot used by currency_cash under PENDING_ACCOUNT
 PENDING_MAX_ENTRIES = 100                               # cap on queued ledger entries (same size the checking ledger keeps)
+# A pending change with 'stacks': True (experimental, 1.52.0) goes past chunkSize x PENDING_MAX_ENTRIES up to BANK_CEILING:
+# _pending_chunks then writes chunks larger than half the BuckMe limit, still at most PENDING_MAX_ENTRIES of them.
 CASH_MAX = 20000
 PROPERTY_STORAGE = joaat('property_storage')            # holds the safehouse bed-stash cash boxes (10 x $20,000)
 # The box under property_storage seen holding stashed cash in game-written PS5 saves; filled first when starting empty.
@@ -94,10 +96,15 @@ STACK_BOX, STACK_SLOT, STACK_MAX = 0x33894998, 0x81cc2559, 85000
 # and the rows it no longer needs are emptied.
 STACK_CAP = 100
 ITEM_LIMIT, ITEM_RESERVE = 4095, 300
-# The most Items entries a game-written inventory is known to hold: 4,422 (Lucia's, in a save the game loaded and wrote
-# again). Past ITEM_LIMIT an inventory is over the usual size, not damaged; adding guns and items (guns.py, items.py) may
-# fill it up to ITEM_MAX. The extra stacks above keep to ITEM_LIMIT less ITEM_RESERVE.
-ITEM_MAX = 4422
+# The most Items entries guns.py, items.py and garage.py fill one character's inventory to (pull request #89, xrb936):
+# the game itself wrote 4,850 for Lucia (a PS5 manual save and Autosave after in-game weapon purchases, in a playthrough
+# edited before; the game read and wrote them again), and a save the editor filled to 5,328 with the missing weapon
+# equipment loaded and played on that player's PS5. Before 1.45.0 this was 4,422, the most then seen in a game-written
+# save. A second player's PS5 agrees (pull request #103, Flailes, superseded by #89): a save filled to 5,198 Items
+# entries for Lucia and 4,927 for Jason with every catalogue garment was loaded, played and written by the game twice,
+# keeping every garment (5,198 / 4,929, then 5,198 / 4,931). Past ITEM_LIMIT an inventory is over the usual size, not damaged; the Wardrobe's "Unlock all clothing" still stops
+# at ITEM_LIMIT, and the extra bank stacks keep to ITEM_LIMIT less ITEM_RESERVE.
+ITEM_MAX = 5328
 BANK_CEILING = 999999999
 # Family Savings' boxes. Under checking (where only earlier versions of this editor put them) the game does not spend from them.
 SAVINGS_BOXES = {0xcfefdcf1, 0xb84a2da6} | {box for box, _, _ in BIG_BOXES}
@@ -161,10 +168,34 @@ def repad(b):
     return b[:end] + jsav_padding(end)
 
 
+# Sections _rebuild has seen parse ({hash(text): [texts]}), so a section an edit left as it was isn't parsed again by
+# every module that rebuilds the file (1.53.0, speed: a big edit rebuilt the whole save a dozen times, a second of
+# json.loads). A text counts only when it is byte for byte one that parsed; at most PARSED_MAX bytes are kept.
+_PARSED, _PARSED_BYTES = {}, [0]
+PARSED_MAX = 64 << 20
+
+
+def _parses(s):
+    """json.loads(s) as a check (ValueError when s isn't JSON), skipped for a text already seen to parse."""
+    if not isinstance(s, bytes):
+        json.loads(s)
+        return
+    k = hash(s)
+    seen = _PARSED.get(k)
+    if seen is not None and s in seen:
+        return
+    json.loads(s)
+    if _PARSED_BYTES[0] + len(s) > PARSED_MAX:
+        _PARSED.clear()
+        _PARSED_BYTES[0] = 0
+    _PARSED.setdefault(k, []).append(s)
+    _PARSED_BYTES[0] += len(s)
+
+
 def _rebuild(head, ents, secs, gaps, tail, min_len):
     out = bytearray(head)
     for i, s in enumerate(secs):
-        json.loads(s)
+        _parses(s)
         ents[i][3], ents[i][4] = len(out), len(s); out += s
         if i < len(secs) - 1:
             out += gaps[i]
@@ -516,7 +547,15 @@ def scan(b):
                           'type': v['slot'][pend['money_row']] if pend['money_row'] is not None else PENDING_SLOT,
                           'kind': 'pending', 'value': pend['qty'], 'max': cap,
                           'chunkSize': chunk, 'maxEntries': PENDING_MAX_ENTRIES, 'entries': 0,
-                          'empty': pend['money_row'] is None, 'experimental': True})
+                          # 1.52.0, experimental and not tested on a PS5: a change with 'stacks': True may queue up to
+                          # BANK_CEILING, in larger chunks (still at most PENDING_MAX_ENTRIES of them, so each is past
+                          # half the BuckMe limit; the game may refuse those). adam3735 couldn't queue more than 8.6
+                          # million at the default cap.
+                          'maxStacks': max(cap, BANK_CEILING),
+                          'empty': pend['money_row'] is None, 'experimental': True,
+                          # tested on a PS5 by NexusRisen (2 Dec 2026, 1.43): the queued money showed as pending in
+                          # BuckMe and the game paid it into the account ("you get paid legit by an unknown employer")
+                          'tested': True})
         sboxes = _stash(v)
         if sboxes:
             seen |= {r for x in sboxes for r in x['rows']}
@@ -612,6 +651,69 @@ def _parent_index(txt, nth, guid):
     if guid in v['parents']:
         return txt, v['parents'].index(guid)
     return _append(txt, nth, K_PARENTS, b'%d' % guid), len(v['parents'])
+
+
+class RowBatch:
+    """Rows added to the nth inventory of a section text exactly as _parent_index and _add_row add them one at a time
+    (the same Guids, indexes, values and order, so the same bytes), but with the inventory read once and kept up to date
+    here (.v, what _inventory would read now), and the appends written in one pass by flush(). 1.53.0 (speed): adding a
+    gun's kit and parts read the whole inventory section twice a row, 2,500 reads (half a minute) for "Everything".
+    .txt is the text as of the last flush; edit the text in between only after flush(), and give the result back to .txt."""
+
+    def __init__(self, txt, nth):
+        self.txt, self.nth = txt, nth
+        self.v = _inventory(txt, nth)
+        self._calls = []                        # (key, value) in the order they were asked for
+
+    def parent_index(self, guid):
+        """_parent_index: the index of a Guid in ParentGuids, appended when missing."""
+        parents = self.v['parents']
+        if guid in parents:
+            return parents.index(guid)
+        self._calls.append((K_PARENTS, b'%d' % guid))
+        parents.append(guid)
+        self.v['used'].add(guid)
+        return len(parents) - 1
+
+    def add_row(self, parent_idx, item, slot, qty, equipped=False):
+        """_add_row: a row in the main list, registered in Items; returns (row, Guid)."""
+        v = self.v
+        g = _fresh_guid(v)
+        row = len(v['guid'])
+        for key, val in ((K_GUID, g), (K_PARENT, parent_idx), (K_ITEM, item), (K_SLOT, slot), (K_QTY, qty)):
+            self._calls.append((key, b'%d' % val))
+        self._calls.append((K_FLAG, b'true' if equipped else b'false'))
+        self._calls.append((K_ITEMS, b'%d' % ((row << 4) | 1)))
+        for k, val in (('guid', g), ('parent', parent_idx), ('item', item), ('slot', slot), ('qty', qty)):
+            v[k].append(val)
+        v['items_n'] += 1
+        return row, g
+
+    def flush(self):
+        """The text with every append asked for so far; the same bytes as making them one after the other with _append.
+        Each one goes before its list's closing bracket, so the brackets of the others don't move relative to their keys,
+        and all of a list's values go in at once, in order. Two lists found ending at one bracket (never in a save the
+        game wrote) are done one at a time, as before."""
+        if not self._calls:
+            return self.txt
+        txt, nth, calls = self.txt, self.nth, self._calls
+        vals = {}
+        for k, val in calls:
+            vals.setdefault(k, []).append(val)
+        ends = {k: _array_end(txt, nth, k) for k in vals}
+        if len(set(ends.values())) != len(ends):
+            for k, val in calls:
+                txt = _append(txt, nth, k, val)
+        else:
+            parts, last = [], len(txt)
+            for k in sorted(ends, key=ends.get, reverse=True):
+                e = ends[k]
+                parts += [txt[e:last], b',' + b','.join(vals[k])]
+                last = e
+            parts.append(txt[:last])
+            txt = b''.join(reversed(parts))
+        self.txt, self._calls = txt, []
+        return txt
 
 
 def _set_account(txt, nth, kind, target):
@@ -945,7 +1047,7 @@ def patch(b, changes):
         if not 0 <= nv <= 2147483647:
             raise SaveError('out_of_range')
         lim = it.get('max', nv)
-        if stacks:                  # the bank's extra stacks, asked for (other kinds have no maxStacks)
+        if stacks:                  # the bank's extra stacks, or BuckMe pending's larger chunks (other kinds have no maxStacks)
             lim = it.get('maxStacks', lim)
         nv = min(nv, lim); old = it['value']
         if nv == old and not it.get('stuck'):      # same total, but money the game cannot spend still has to be moved

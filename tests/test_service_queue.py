@@ -121,7 +121,7 @@ class SaveJobWaitTests(unittest.TestCase):
         self.assertLess(self.elapsed, 7200, 'polling did not stop')
 
     def test_long_queue_then_a_full_processing_window_on_the_same_job(self):
-        def response(args, timeout):
+        def response(args, timeout, stall):
             self.assertEqual(args, ['http://localhost/api/v1/jobs/original'])
             if self.elapsed < 3600:
                 return {'status': 'queued'}
@@ -135,7 +135,7 @@ class SaveJobWaitTests(unittest.TestCase):
         self.assertEqual(updates, ['queued', 'running', 'done'])
 
     def test_stalled_worker_times_out_even_after_a_long_queue(self):
-        def response(args, timeout):
+        def response(args, timeout, stall):
             return {'status': 'queued' if self.elapsed < 1200 else 'running'}
 
         with patch.object(self.client, '_json', side_effect=response):
@@ -174,7 +174,7 @@ class SaveJobWaitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'result.zip'
             calls = []
-            def fetch(args):
+            def fetch(args, timeout, stall):
                 self.assertFalse(out.exists())
                 calls.append(args)
                 partial = Path(args[-1])

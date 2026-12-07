@@ -50,6 +50,10 @@ TYPE_RANGE = {'int32': (0, 2**31 - 1), 'u32': (0, 2**32 - 1), 'int64': (0, 2**63
 # Rows that money.py keeps in sync with the bank, savings, stash and cash balances: never edited here. A save's base-name
 # table says which they are (money.money_bases / money.stash_base, by name); MONEY_BASES are their indexes where a save doesn't say.
 MONEY_GROUP = '$0x97232209'
+# Teleport (teleport.py, where the player loads in, experimental): held back from 1.49.0 while the owner redesigned it,
+# on again in 1.50.0 with its own tab and a 3D map of the ground. While this is False the World API leaves the key out
+# (app.WORLD_KEYS) and an edit that carries one is refused (bad_request).
+TELEPORT = True
 MONEY_BASES = (money.STAT_CHECKING, money.STAT_CASH_PLUS_CHECKING, money.STAT_SAVINGS, money.STAT_CASH, money.STAT_STASH)
 VAL_RE = re.compile(rb'"\$0x450ce2f0":(?:\{"\$content":"[a-z0-9_]+","\$data":)?\[')
 
@@ -340,6 +344,64 @@ def _apply_ammo(txt, changes):
 
 
 # ---------------------------------------------------------------- whole-file
+# ---------------------------------------------------------------- what a bad_request was about
+# 1.50.0 (S1N1S73R's report): "The edit didn't match this save" with "FAIL save_bad_request" and nothing else, on an edit
+# of 38 changes, so nobody could tell which part of it was refused. Every bad_request apply raises now carries .part (the
+# part of the edit, as the page sends it: 'garage', 'world.lucia', 'completion.missedEvents', ...) and .detail, which
+# names the part, the field where one is known (a FeatureError's own detail, or the exception's message) and where in the
+# engine it was refused, for example "garage: add[0].variant: not a police car (garage.py line 1533)".
+BAD = 'bad_request'
+
+
+def _where(e):
+    """'<module>.py line N' of the engine line that raised e (or the error it was raised from), '' when unknown."""
+    import traceback
+    while e.__cause__ is not None and e.__traceback__ is None:
+        e = e.__cause__
+    tb = traceback.extract_tb(e.__traceback__) if e.__traceback__ is not None else []
+    return '%s line %d' % (tb[-1].filename.replace('\\', '/').rsplit('/', 1)[-1], tb[-1].lineno) if tb else ''
+
+
+def _what(e):
+    """A short text for what an error was about: a FeatureError's detail, or an exception's own message."""
+    d = getattr(e, 'detail', None)
+    if d:
+        return str(d)
+    if isinstance(e, (KeyError, ValueError, TypeError, IndexError)):
+        m = str(e).strip()
+        return '%s%s' % (type(e).__name__, (': ' + m[:120]) if m else '')
+    return ''
+
+
+def named(e, part, cause=None):
+    """e (a SaveError) with its .part and .detail set, when it is a bad_request that has no part yet; cause: the error it
+    replaces (a KeyError or ValueError of the part's own checks). Returns e."""
+    if str(e) != BAD or getattr(e, 'part', None):
+        return e
+    src = cause if cause is not None else e
+    what, at = _what(src), _where(src)
+    e.part = part
+    e.field = (what or at)[:120]                     # what the page's message names: the field, else the engine line
+    e.detail = '%s: %s%s' % (part, what or 'refused', ' (%s)' % at if at else '')
+    return e
+
+
+def _bad(part, cause):
+    return named(SaveError(BAD), part, cause)
+
+
+def _step(part, fn, *args, **kw):
+    """fn(*args, **kw) for one part of the edit: a bad_request it raises names the part (named); a KeyError, ValueError,
+    TypeError or IndexError of its checks is a bad_request for that part."""
+    try:
+        return fn(*args, **kw)
+    except money.SaveError as e:
+        raise named(e, part)
+    except (KeyError, ValueError, TypeError, IndexError) as e:
+        raise _bad(part, e) from e
+
+
+# ---------------------------------------------------------------- whole-file
 def apply(b, edits, *, task_reference=None):
     """edits: {'money': [...], 'ammo': [...], 'stats': [...], 'guns': {...}, 'items': {...}, 'consumables': {...},
     'missingAmmo': {...}, 'outfits': {...}, 'completion': {...}, 'world': {...}} applied to the original file -> (bytes, log).
@@ -347,18 +409,29 @@ def apply(b, edits, *, task_reference=None):
     the Wardrobe and gear section); 'fixVariants': true makes the weapon variants the characters own equippable
     (weaponunlocks.py, for saves an older version added variants to); 'consumables' is consumables.py's ({'lucia': [...] | 'all', 'jason': ...}, the Ammo tab);
     'missingAmmo' is ammo.py's ({'lucia': [...] | 'all', 'jason': ...}, missing ordinary ammo on the Ammo tab); 'outfits' is
-    outfits.py's ({'lucia': [outfit ids] | 'all', 'jason': ...}, the Wardrobe's Saved outfits); 'completion' holds
+    outfits.py's ({'lucia': [outfit ids] | 'all', 'jason': ...}, the Wardrobe's Saved outfits); 'storyHair' is
+    storyhair.py's ({'lucia': {'style': hex, 'colour': 'story' | 'keep'}}, the Wardrobe's Story hairstyles); 'tattoos' is
+    tattoos.py's ({'add': [{'owner': 'jason', 'item': hex}]}, the Wardrobe's retired tattoos); 'fixInventory'
+    is invrepair.py's ({'characters': ['lucia', 'jason']}, run before everything else); 'completion' holds
     one choice per Completion part, 'cheats' (challenges.apply_cheats: {'cheats': 'all' | [ids], 'story_flag': bool}, or
     the older {'trackers': ...}) among them; 'world' holds world.py's time, health
-    and armour, player.py's 'lucia', 'jason' and 'relationship', levels.py's 'levels', growth.py's 'growth' and fog.py's
-    'fog'."""
+    and armour, player.py's 'lucia', 'jason' and 'relationship', levels.py's 'levels', growth.py's 'growth', fog.py's
+    'fog' and, while TELEPORT is on, teleport.py's 'teleport' (refused as bad_request otherwise). A bad_request names
+    the part and the field it was about (named)."""
+    fix_log = []
+    if edits.get('fixInventory'):                    # first: a character's inventory repaired (invrepair.py, experimental), so the
+        import invrepair                             # parts below that refuse a damaged inventory can work on the repaired one
+        b, fix_log = _step('fixInventory', invrepair.apply, b, edits['fixInventory'])
+    import guns                                      # every weapon, kit and part the characters hold (after a repair), so the
+    held = guns.held_weapons(b)                      # edit can be refused if any of them would be gone afterwards
     b, log = _apply_core(b, edits)
+    log = fix_log + log
     if edits.get('raw'):
         import savebrowse
         try:
             b, rlog = savebrowse.apply(b, edits['raw'])
         except (KeyError, ValueError, TypeError) as e:
-            raise SaveError('bad_request') from e
+            raise _bad('raw', e) from e
         except savebrowse.BrowseError as e:
             raise SaveError(str(e)) from e
         except Exception as e:                       # a path that no longer exists, for example
@@ -366,86 +439,79 @@ def apply(b, edits, *, task_reference=None):
         log += rlog
     if edits.get('garage'):                          # vehicles and properties, garage.py's choice ({'add': [...], 'properties':
         import garage                                # {'give': [...]}, 'remove': [...], 'replace': [...], 'experimental': bool}); before Completion
-        try:
-            b, glog = garage.apply(b, edits['garage'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, glog = _step('garage', garage.apply, b, edits['garage'])
         log += glog
     if edits.get('guns'):                            # before the Completion parts: its compendium entries count there too
         import guns
-        try:
-            b, glog = guns.apply(b, edits['guns'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, glog = _step('guns', guns.apply, b, edits['guns'])
         log += glog
     if edits.get('items'):                           # after the guns (a gun both add is the guns' one) and before Completion, for the compendium
         import items
-        try:
-            b, ilog = items.apply(b, edits['items'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, ilog = _step('items', items.apply, b, edits['items'])
         log += ilog
     if edits.get('removeItems'):                      # take out the shop cosmetics (hair, make-up, tattoos) that break the shops
         import items
-        try:
-            b, rlog = items.remove(b, edits['removeItems'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, rlog = _step('removeItems', items.remove, b, edits['removeItems'])
+        log += rlog
+    if edits.get('removeClothing'):                   # take owned garments back out of the wardrobe (removeclothes.py, #129, experimental)
+        import removeclothes
+        b, rlog = _step('removeClothing', removeclothes.apply, b, edits['removeClothing'])
         log += rlog
     if edits.get('fixVariants'):                     # weapon variants owned but locked (added by 1.44.0 or earlier):
         import weaponunlocks                         # their unlock state to the owned one, 15 (PS5-confirmed by Necrul)
-        try:
-            b, vlog = weaponunlocks.apply(b, edits['fixVariants'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, vlog = _step('fixVariants', weaponunlocks.apply, b, edits['fixVariants'])
         log += vlog
     if edits.get('consumables'):                     # Lucia's and Jason's consumables, to the most a character carries (issue #44)
         import consumables
-        try:
-            b, clog = consumables.apply(b, edits['consumables'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, clog = _step('consumables', consumables.apply, b, edits['consumables'])
         log += clog
     if edits.get('missingAmmo'):                     # missing ordinary ammo types, at a full load (ammo.py, experimental)
         import ammo as ammo_add
-        try:
-            b, mlog = ammo_add.apply(b, edits['missingAmmo'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, mlog = _step('missingAmmo', ammo_add.apply, b, edits['missingAmmo'])
         log += mlog
-    if edits.get('outfits'):                         # saved outfits from two finished saves into empty outfit slots (experimental);
+    looks0 = b                                       # the save before the outfit parts: equip's StateName evidence
+    saved_outfits = edits.get('outfits')
+    if edits.get('outfitEditor'):                    # the Custom Outfit Editor's saved-outfit slots (outfiteditor.py, experimental);
+        import outfiteditor                          # before the Saved outfits copies, which then go into the slots still empty. A
+        if saved_outfits:                            # slot the editor sets or empties can't be cleared or replaced there as well
+            import outfits
+            _adds, clears, places = _step('outfits', outfits._choice, saved_outfits)
+            norm = _step('outfitEditor', outfiteditor._norm, edits['outfitEditor'])
+            for who, (slots, *_flags) in norm.items():
+                if set(slots) & (set(clears.get(who, ())) | set(places.get(who, {}).values())):
+                    raise SaveError('outfit_slot_twice')
+        b, xlog = _step('outfitEditor', outfiteditor.apply, b, edits['outfitEditor'])
+        log += xlog
+    if saved_outfits:                                # saved outfits from two finished saves into empty outfit slots (experimental);
         import outfits                               # after the Wardrobe items, so it adds only the garments still missing
-        try:
-            b, olog = outfits.apply(b, edits['outfits'])
-        except SaveError:
-            raise
-        except (KeyError, ValueError, TypeError, IndexError) as e:
-            raise SaveError('bad_request') from e
+        b, olog = _step('outfits', outfits.apply, b, saved_outfits)
         log += olog
+    if edits.get('equip'):                           # equip/unequip an item by hash (equip.py, experimental); after the items and
+        import equip                                 # outfits, so an item added above is there to be worn
+        b, elog = _step('equip', equip.apply, b, edits['equip'], evidence=looks0)
+        log += elog
+    if edits.get('storyHair'):                       # Lucia's story hairstyle and colour (storyhair.py): a KitName swap in
+        import storyhair                             # her game records, after the outfit parts (it never touches a saved outfit)
+        b, hlog = _step('storyHair', storyhair.apply, b, edits['storyHair'])
+        log += hlog
+    if edits.get('tattoos'):                         # tattoos the parlours no longer sell (tattoos.py, experimental): the
+        import tattoos                               # wardrobe row and the kit in the look records, after the hair
+        b, tlog = _step('tattoos', tattoos.apply, b, edits['tattoos'])
+        log += tlog
     comp = edits.get('completion') or {}
     if comp:
-        import compendium, discovery, challenges, gyms, activities, checklist, robberies, fencing, activities2, hoops, vehicles_compendium, socialposts, tasks, gangs
+        import compendium, discovery, challenges, gyms, activities, checklist, robberies, fencing, activities2, hoops, vehicles_compendium, socialposts, storyfixes, tasks, gangs, sidemissions, hideoutwatches
         import collectibles2 as collectibles
         import awards
-        steps = [(compendium.apply, comp.get('compendium')), (discovery.apply, comp.get('discovery')), (challenges.apply, comp.get('challenges')),
-                 (challenges.apply_cheats, comp.get('cheats')), (awards.apply if isinstance(comp.get('awards'), dict) and 'ids' in comp['awards'] else challenges.apply_awards, comp.get('awards')), (gyms.apply, comp.get('gyms')),
-                 (activities.apply, comp.get('activities')), (robberies.apply, comp.get('robberies')), (fencing.apply, comp.get('fencing')),
-                 (activities2.apply, comp.get('activities2')), (activities2.apply_range_access, comp.get('rangeAccess')), (hoops.apply, comp.get('hoops')), (vehicles_compendium.apply, comp.get('vehicles')),
-                 (collectibles.apply, comp.get('collectibles')), (tasks.apply, comp.get('tasks')), (gangs.apply, comp.get('gangs')), (socialposts.apply, comp.get('missedEvents'))]
+        steps = [('compendium', compendium.apply), ('discovery', discovery.apply), ('challenges', challenges.apply),
+                 ('cheats', challenges.apply_cheats), ('awards', awards.apply if isinstance(comp.get('awards'), dict) and 'ids' in comp['awards'] else challenges.apply_awards), ('gyms', gyms.apply),
+                 ('activities', activities.apply), ('robberies', robberies.apply), ('fencing', fencing.apply),
+                 ('activities2', activities2.apply), ('rangeAccess', activities2.apply_range_access), ('hoops', hoops.apply), ('vehicles', vehicles_compendium.apply),
+                 ('collectibles', collectibles.apply), ('tasks', tasks.apply), ('gangs', gangs.apply),
+                 ('sidemissions', sidemissions.apply),
+                 ('missedEvents', socialposts.apply), ('storyFixes', storyfixes.apply),
+                 ('hideoutWatches', hideoutwatches.apply)]
+        steps = [(k, fn, comp.get(k)) for k, fn in steps]
         if comp.get('skipTask'):
             import taskskip
             if not isinstance(comp['skipTask'], dict) or comp['skipTask'].get('id') != taskskip.KEY:
@@ -453,23 +519,23 @@ def apply(b, edits, *, task_reference=None):
             b, task_log = taskskip.apply(b, task_reference)
             log += [dict(item, what='completion', step=item['what']) for item in task_log]
         if comp.get('stuntDiscovery'):         # the stunt categories in the map's Discovery section follow the stunts
-            steps.append((discovery.apply, {'categories': [STUNT_DISCOVERY[i] for g in comp['stuntDiscovery'] for i in STUNT_DISCOVERY_IDS.get(g, ())],
-                                            'allow_stunt': True}))
-        for fn, choice in steps:
+            try:
+                cats = [STUNT_DISCOVERY[i] for g in comp['stuntDiscovery'] for i in STUNT_DISCOVERY_IDS.get(g, ())]
+            except (KeyError, TypeError) as e:
+                raise _bad('completion.stuntDiscovery', e) from e
+            steps.append(('stuntDiscovery', discovery.apply, {'categories': cats, 'allow_stunt': True}))
+        for key, fn, choice in steps:
             if choice:
-                try:
-                    b, clog = fn(b, choice)
-                except SaveError:
-                    raise
-                except (KeyError, ValueError, TypeError) as e:
-                    raise SaveError('bad_request') from e
+                b, clog = _step('completion.' + key, fn, b, choice)
                 log += [dict(x, what='completion', step=x.get('what')) for x in clog]
         if any(comp.get(k) for k in COMPLETION_PARTS + ('stuntDiscovery',)):
             b, clog = checklist.apply(b, {'overall': 'recompute'})     # the 100% figure, as the game works it out
             log += [dict(x, what='completion', step=x.get('what'), label='100% completion') for x in clog]
     if edits.get('world'):
-        import world, player, levels, growth, fog
+        import world, player, levels, growth, fog, teleport
         w = edits['world']
+        if w.get('teleport') is not None and not TELEPORT:     # see TELEPORT
+            raise named(SaveError(BAD), 'world.teleport')
         try:
             known = {k: v for k, v in w.items() if k.startswith('research_')}
             if known:
@@ -477,20 +543,28 @@ def apply(b, edits, *, task_reference=None):
                 b, rlog = research.apply(b, known)
                 log += rlog
             b, wlog = world.apply(b, w)
-        except (world.WorldError, KeyError, ValueError, TypeError) as e:
-            raise SaveError(str(e) if isinstance(e, world.WorldError) else 'bad_request') from e
+        except world.WorldError as e:
+            raise SaveError(str(e)) from e
+        except (KeyError, ValueError, TypeError) as e:
+            raise _bad('world.' + ('/'.join(k for k in ('time', 'health', 'armour') if w.get(k) is not None) or 'world'), e) from e
         log += wlog
-        # the characters (attributes, criminal profile, relationship, vest), their levels and capacity bars, and the map
-        for mod, choice in ((player, {k: w[k] for k in player.KEYS if w.get(k) is not None}), (levels, w.get('levels')),
-                            (growth, w.get('growth')), (fog, w.get('fog'))):
+        # the characters (attributes, criminal profile, relationship, vest), their levels and capacity bars, the map and
+        # where the player loads in
+        pk = [k for k in player.KEYS if w.get(k) is not None]
+        for part, mod, choice in (('world.' + '/'.join(pk), player, {k: w[k] for k in pk}), ('world.levels', levels, w.get('levels')),
+                                  ('world.growth', growth, w.get('growth')), ('world.fog', fog, w.get('fog')),
+                                  ('world.teleport', teleport, TELEPORT and w.get('teleport'))):
             if choice:
-                try:
-                    b, plog = mod.apply(b, choice)
-                except SaveError:
-                    raise
-                except (KeyError, ValueError, TypeError, IndexError) as e:
-                    raise SaveError('bad_request') from e
+                b, plog = _step(part, mod.apply, b, choice)
                 log += plog
+    if saved_outfits and log:                        # saved outfits an earlier version offered, picked then: left out, said so
+        import outfits                               # (only next to real changes: on their own they change nothing)
+        for who, names in outfits.retired_picks(saved_outfits).items():
+            log.append({'what': 'outfits', 'label': 'Saved outfits no longer offered, skipped (%s): %s' % (
+                        outfits.NAME[who], ', '.join(names)), 'from': '', 'to': 'skipped', 'character': who,
+                        'skippedPicks': names})
+    if not edits.get('raw'):                         # Save data edits change values by hand: the owner's own choice
+        guns.check_kept(held, guns.held_weapons(b), strict=False)
     return b, log
 
 
@@ -500,19 +574,23 @@ def _apply_core(b, edits):
     first. The log lists the money first, as before."""
     alog, mlog, slog = [], [], []
     if edits.get('ammo'):                       # quantities of rows the save has, changed in place
-        b, alog = _apply_section(b, money.SEC_INV, _apply_ammo, edits['ammo'])
+        b, alog = _apply_section(b, money.SEC_INV, _apply_ammo, edits['ammo'], 'ammo')
     if edits.get('money'):
         try:
             b, mlog = money.patch(b, edits['money'])
         except money.SaveError as e:
+            if str(e) == BAD:
+                raise named(SaveError(BAD), 'money', e) from e
             raise SaveError(str(e))
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            raise _bad('money', e) from e
         mlog = [dict(x, what='money' if x.get('what') == 'inventory' else x.get('what')) for x in mlog]
     if edits.get('stats'):
-        b, slog = _apply_section(b, money.SEC_STAT, _apply_stats, edits['stats'])
+        b, slog = _apply_section(b, money.SEC_STAT, _apply_stats, edits['stats'], 'stats')
     return b, mlog + alog + slog
 
 
-def _apply_section(b, sec_hash, fn, changes):
+def _apply_section(b, sec_hash, fn, changes, part='section'):
     """fn(section text, changes) -> (text, log) on one section of the file -> (bytes, log)."""
     ents, secs, gaps, head, tail = money._load(b)
     try:
@@ -527,7 +605,7 @@ def _apply_section(b, sec_hash, fn, changes):
             secs[i], log = fn(secs[i], changes)
         return money._rebuild(head, ents, secs, gaps, tail, len(b)), log
     except (KeyError, ValueError, IndexError, TypeError) as e:
-        raise SaveError('bad_request') from e
+        raise _bad(part, e) from e
 
 
 def section(b, sec_hash):
@@ -793,15 +871,58 @@ STUNT_GROUPS = (
 )
 STUNTS_FOR_100 = 300            # the 100% checklist asks for any 300 of the game's 397 stunts
 COMPLETION_PARTS = ('compendium', 'discovery', 'challenges', 'gyms', 'activities', 'robberies', 'fencing', 'activities2', 'hoops', 'vehicles', 'collectibles',
-                    'skipTask', 'rangeAccess', 'tasks', 'gangs')       # tasks and gangs: counter-only experiments (tasks.apply, gangs.apply)
+                    'skipTask', 'rangeAccess', 'tasks', 'gangs', 'sidemissions')       # tasks and gangs: counter-only experiments (tasks.apply, gangs.apply);
+# gangs also takes {'clear_found': [ids] | 'all', 'experimental': True}: operations already found cleared in all three
+# places (gangs.py THE SAFE SUBSET, experimental, tested on a PS5 by NexusRisen); it runs before 'hideoutWatches', which
+# then has nothing to do at a hideout whose watch the clear took (issue #116)
+# sidemissions: offered optional tasks recorded as done (sidemissions.apply, experimental, PS5 saves only)
 # Every key a Completion edit may hold. No 100% line counts the cheats (their trackers, unlock states or the story
 # marker), so 'cheats' alone doesn't make the 100% figure be worked out again (COMPLETION_PARTS and the stunts do).
 # 'missedEvents' (socialposts.py) is the same: a social-media post flag changes no 100% line, so it is a Completion key
 # but not a Completion part. 'awards' (challenges.apply_awards, the Trophies tab's profile awards) is the same: no line.
-COMPLETION_KEYS = COMPLETION_PARTS + ('stuntDiscovery', 'cheats', 'missedEvents', 'awards')
+# 'storyFixes' (storyfixes.py, the experimental Story fixes) moves one story-flow step and changes no 100% line either.
+# 'hideoutWatches' (hideoutwatches.py, the experimental gang hideout watch repair, issue #116) only takes luxury watch
+# garments out of the wardrobe and changes no 100% line either.
+COMPLETION_KEYS = COMPLETION_PARTS + ('stuntDiscovery', 'cheats', 'missedEvents', 'awards', 'storyFixes', 'hideoutWatches')
 # Discovery section categories for each stunt type (their found bits mirror numfound.<type> in every game save)
 STUNT_DISCOVERY = {'jumps': 0x07b59c95, 'base': 0xec841e35, 'bridges': 0x0f25b442, 'knife': 0xc8c1866f}
 STUNT_DISCOVERY_IDS = {'jumps': ('jumps',), 'base': ('base',), 'bridges': ('bridges', 'knife')}
+
+# Progress > Stunts lists each county with its own counters: uniquestuntscompleted.<kind><county>countylocations and,
+# for stunt jumps, stuntjumpchallengescompleted.<same> (pull request #101, Flailes). The totals are the ones the game's
+# menu shows (130 jumps and 202 under-the-bridge flights; a German PS5's Progress > Stunts page). Base jumps and knife
+# flights have no county rows. Which stunt lies in which county isn't known, so these are only set when every stunt of
+# the kind is done (and, for the challenges, done with its challenge).
+# Evidence, checked on merge against the owner's saves:
+#   * every game-written save has the county rows, and they add up to the per-type counter: 7 unique jumps =
+#     2+2+0+0+3, 6 challenges = 1+2+0+0+3, 3 under-the-bridge = 0+1+0+1+1 (A1..A6as);
+#   * a save an earlier Save Garage marked (129 jumps, 202 bridges) kept its county rows at those game-written values, so the
+#     menu's counties didn't add up to the totals: this is what the rows below put right;
+#   * the third-party 100% save (VIC, weak evidence: its counters were set without the stunts behind them) has
+#     exactly these totals in both kinds.
+STUNT_COUNTIES = {
+    'stuntjumps': ('stuntjump', {'vicedale': 55, 'mariana': 17, 'leonard': 13, 'lummox': 16, 'kelly': 29}),
+    'underthebridge': ('underthebridge', {'vicedale': 67, 'mariana': 35, 'leonard': 32, 'lummox': 17, 'kelly': 51}),
+}
+# stunt_edits options, each off unless asked for (True). Neither is on the page yet; /api/stunt-edits passes them.
+#   challenges     the stunt jumps done with their challenge, completionstate 3 (every jump has one: the menu shows
+#                  "challenges x / 130", and the map list puts the jumps at 3 under Completed). Sets
+#                  stuntjumpchallengescompleted.stuntjumps to the jumps at 3, and the county ones once all 130 are.
+#                  Game-written: in the owner's saves every jump the game records with its challenge is at 3, and
+#                  stuntjumpchallengescompleted (and its county rows) counts exactly those (6 at 3, counter 6).
+#                  The game records the jump's best run with it; those rows stay as they are (0 for a jump never
+#                  played), as for the jumps the plain edit marks completed (1).
+#                  Not tested on a PS5 through this code; the contributor's PS5 kept the same rows (pull request #101).
+#   basePar        the base jumps done under their par time: completionstate 3 and partimecompleted true, and
+#                  partimescompleted.basejumps = the base jumps with the tick. Contributor's evidence only: a player's
+#                  4 played base jumps (3, true, counter 4; partimescompleted.totalstunts stayed 0). None of the owner's
+#                  saves has a base jump played, so this is experimental. No time is written.
+# Left out on merge: derivedValues (pull request #101), best-run rows (distance, speed, airtime, height) made up from the
+# save's measured jumps for stunts never played. The game never writes a best run that wasn't played, so Save Garage
+# doesn't either.
+# Bridge and knife flights never have a 3 in any save seen, so they stay at 1.
+STUNT_OPTIONS = ('challenges', 'basePar')
+STUNT_EXTRA_OPTION = {'jumps': 'challenges', 'base': 'basePar'}     # the option that gives a stunt type its 3
 
 
 def _stunt_index(sec_txt):
@@ -817,14 +938,17 @@ def _stunt_index(sec_txt):
 
 
 def stunts(sec_txt):
-    """How many stunts of each type are done, out of the stunts in this save and the game's total."""
+    """How many stunts of each type are done, out of the stunts in this save and the game's total. doneExtra: how many
+    are done with their extra (completionstate 3: a stunt jump's challenge, a base jump's par time)."""
     ref = _stunt_index(sec_txt)
     out = []
     for gid, label, hashes, _, game_total in STUNT_GROUPS:
-        states = [ref('completionstate', h) for h in hashes]
-        states = [s for s in states if s]
+        rows = [(h, ref('completionstate', h)) for h in hashes]
+        states = [s for _, s in rows if s]
         out.append({'id': gid, 'label': label, 'count': len(states), 'gameTotal': game_total,
-                    'done': sum(1 for s in states if s['value'])})
+                    'done': sum(1 for s in states if s['value']),
+                    'doneExtra': sum(1 for s in states if s['value'] & 2),
+                    'doneKeys': ['%08x' % h for h, s in rows if s and s['value']]})   # each stunt done (the Teleport map)
     pct = ref('totalprogressmade', 'totalstunts')
     unique = ref('uniquestuntscompleted', 'totalstunts')
     return {'groups': out, 'uniqueTotal': unique['value'] if unique else None, 'pct': pct['value'] if pct else None,
@@ -844,10 +968,15 @@ def _split(n, totals):
     return parts
 
 
-def stunt_edits(sec_txt, ids):
+def stunt_edits(sec_txt, ids, options=None):
     """Stat edits that mark every stunt of the given types found and completed, with the game's counters to match:
-    the unique counts per type and in total (the 100% checklist reads these), the repeat counts, and the cached
-    completion percentage for stunts."""
+    the unique counts per type, per county (STUNT_COUNTIES) and in total (the 100% checklist reads these), the repeat
+    counts, and the cached completion percentage for stunts. options: any of STUNT_OPTIONS set to True (the stunt
+    jumps' challenges, the base jumps' par times); each is off unless set. Another key, or a value that isn't a
+    boolean, is bad_request."""
+    opts = {} if options is None else options
+    if not isinstance(opts, dict) or set(opts) - set(STUNT_OPTIONS) or any(type(v) is not bool for v in opts.values()):
+        raise SaveError('bad_request')
     ref = _stunt_index(sec_txt)
     edits = {}
 
@@ -855,32 +984,58 @@ def stunt_edits(sec_txt, ids):
         if r and not _same(r['type'], r['value'], nv):
             edits[(r['group'], r['row'])] = dict({k: r[k] for k in ('group', 'row', 'base', 'qual', 'owner')}, value=r['value'], newValue=nv, label=label)
 
+    def now(r):                                     # a row's value with the edits so far
+        e = edits.get((r['group'], r['row'])) if r else None
+        return e['newValue'] if e else r['value'] if r else None
+
     unique_now = {}
     for gid, label, hashes, counters, _ in STUNT_GROUPS:
-        rows = [(ref('found', h), ref('completionstate', h), ref('numtimescompleted', h)) for h in hashes]
-        rows = [x for x in rows if x[1]]
+        rows = [(h, ref('found', h), ref('completionstate', h), ref('numtimescompleted', h)) for h in hashes]
+        rows = [x for x in rows if x[2]]
         if gid in ids:
-            for found, state, times in rows:
+            extra = opts.get(STUNT_EXTRA_OPTION.get(gid)) is True
+            for h, found, state, times in rows:
                 put(found, True, label + ': found')
-                if not state['value']:
+                if extra:
+                    put(state, state['value'] | 3,
+                        label + (': completed with its challenge' if gid == 'jumps' else ': completed under par time'))
+                    if gid == 'base':
+                        put(ref('partimecompleted', h), True, label + ': par time beaten')
+                elif not state['value']:
                     put(state, 1, label + ': completed')
                 if times and not times['value']:
                     put(times, 1, label + ': times completed')
             share = _split(len(rows), [t for _, t in counters])   # every stunt of the type in this save is now done
             for (q, _), n in zip(counters, share):
                 unique_now[q] = n
+            if gid == 'jumps' and extra:
+                done = sum(1 for _, _, state, _ in rows if now(state) & 2)
+                put(ref('stuntjumpchallengescompleted', 'stuntjumps'), done, 'Stunt jump challenges completed')
+                if done == counters[0][1]:
+                    kind, totals = STUNT_COUNTIES['stuntjumps']
+                    for c, n in totals.items():
+                        put(ref('stuntjumpchallengescompleted', '%s%scountylocations' % (kind, c)), n,
+                            'Stunt jump challenges completed: %s county' % c)
+            if gid == 'base' and extra:
+                par = sum(1 for h, *_ in rows if now(ref('partimecompleted', h)) is True)
+                put(ref('partimescompleted', 'basejumps'), par, 'Base jumps under par time')
         else:
             for q, _ in counters:
                 r = ref('uniquestuntscompleted', q)
                 unique_now[q] = r['value'] if r else 0
     for gid, label, hashes, counters, _ in STUNT_GROUPS:
         if gid in ids:
-            for q, _ in counters:
+            for q, total in counters:
                 put(ref('uniquestuntscompleted', q), unique_now[q], 'Unique stunts completed: ' + q)
                 put(ref('numfound', q), unique_now[q], 'Stunts discovered: ' + q)
                 r = ref('stuntscompleted', q)
                 if r:
                     put(r, max(r['value'], unique_now[q]), 'Stunts completed, repeats included: ' + q)
+                if q in STUNT_COUNTIES and unique_now[q] == total:     # all of the kind done: each county's total
+                    kind, totals = STUNT_COUNTIES[q]
+                    for c, n in totals.items():
+                        put(ref('uniquestuntscompleted', '%s%scountylocations' % (kind, c)), n,
+                            'Unique stunts completed: %s, %s county' % (q, c))
     total_unique = sum(unique_now.values())
     put(ref('uniquestuntscompleted', 'totalstunts'), total_unique, 'Unique stunts completed')
     r = ref('stuntscompleted', 'totalstunts')

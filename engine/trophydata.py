@@ -20,9 +20,11 @@ HOW A TROPHY MAPS TO EDITABLE DATA (no new save writes; only existing primitives
                                satisfies it. need is the trophy's own threshold for the progress readout (None = the
                                whole line). Applied in the UI with the same setLine() the Completion tab uses.
     ('stunts', need)           mark every stunt group done (savedit.stunt_edits), as the Completion tab's stunts do.
-    ('levels', attr, level)    both characters' strength level to the top (levels.py, the World tab's levels). Experimental:
-                               the save holds the level, but no 100% reference save shows the trophy's own check.
-    ('fog',)                   reveal the whole map (fog.py; the World tab's "Reveal the map").
+    ('levels', attr, level)    both characters' strength level to the top (levels.py, the World tab's levels). Unused
+                               since 1.49.0: Personal Best is 'gym' now, because levels.py stops Jason's strength at 3
+                               (a written top level gets stuck in the game), so his last level comes from the gym.
+    ('fog',)                   reveal the whole map and mark every named region visited (fog.py; the World tab's
+                               "Reveal the map"). The World tab can also leave one region for the game to uncover.
     None                       not settable here; reason holds why (the UI shows the text for the reason kind).
   PROFILE AWARDS (the whole list at once, challenges.apply_awards)
     The challenges section holds 54 profile-wide awards that follow the console profile (a new playthrough starts with
@@ -51,6 +53,9 @@ REASONS = (
     'waink',     # the save doesn't record which WAiNK spots are scanned
     'gangs',     # a gang clear is written in several places and hands out rewards
     'mirror',    # the Criminal Profile looks like the trophy mirror, never edited
+    'gym',       # the last strength level comes from the gym: Save Garage stops Jason's strength one below the top
+    'cards',     # a set counts once the game completes it from the card items and turns it in; the cards edit gives no
+                 # items (GitHub #121, PS5: every card marked found, the trophy stayed at 0 of 3)
 )
 
 
@@ -64,7 +69,7 @@ def _n(id, name, grade, req, reason, hidden=False):
     return Trophy(id, name, grade, hidden, req, None, reason)
 
 
-# The 55 launch trophies, in the game's list order. Settable ones (14) map to an existing edit; the rest give a reason.
+# The 55 launch trophies, in the game's list order. Settable ones (12) map to an existing edit; the rest give a reason.
 TROPHIES = (
     _n('vice_got_a_price', 'Vice Got a Price!', PLATINUM, 'Earn every other trophy in the game.', 'platinum'),
     _n('just_like_paradise', 'Just Like Paradise', BRONZE, 'Finish the opening mission, Gone Fishing.', 'story', hidden=True),
@@ -95,7 +100,13 @@ TROPHIES = (
     _n('spin_on_this', 'Spin On This!', BRONZE, "Finish Tyrone's last mission.", 'story', hidden=True),
     _s('positive_mental_attitude', 'Positive Mental Attitude', BRONZE, 'Meditate at every meditation spot.', ('line', 'meditation', None, 'count')),
     _s('fair_game', 'Fair Game', BRONZE, 'Hunt a unique animal for Bret.', ('line', 'bret', 1, 'count')),
-    _s('dont_touch_my_deck', "Don't Touch My Deck", SILVER, 'Collect and complete three full card sets.', ('line', 'cardsets', 3, 'count')),
+    # not 'line cardsets' since 1.50.0 (GitHub #121, BrokenGPU on a PS5): with all 480 cards marked found the
+    # Collections menu showed them, the cards still lay on the map, a set completed by picking up a duplicate kept the
+    # trophy at 0 of 3, and no card or card set was in the inventory to pawn. In the 100% save VIC, the one save with
+    # sets turned in, 39 cards have turnedInCounts 1 and numcollected.3207163f is 3: the game counts sets completed from
+    # the card items and turned in, which the cards edit can't give (which card key is which item is known for 3 cards,
+    # which card is in which set for none), so a set "minus one card" can't be built either.
+    _n('dont_touch_my_deck', "Don't Touch My Deck", SILVER, 'Collect and complete three full card sets.', 'cards'),
     _n('you_wainker', 'You WAiNKer!', SILVER, 'Use the WAiNK app at 100 different spots.', 'waink'),
     _s('one_last_thing', 'One Last Thing', BRONZE, "Complete 50 of the map's challenges.", ('line', 'challenges', 50, 'count')),
     _n('hot_together', 'Hot Together', BRONZE, 'Reach 4 stars with your partner, then lose the cops together.', 'oneoff'),
@@ -112,7 +123,7 @@ TROPHIES = (
     _n('in_the_beginning', 'In The Beginning…', BRONZE, 'Order a cocktail overlooking Ocean Beach.', 'oneoff', hidden=True),
     _n('capital_offense', 'Capital Offense', BRONZE, 'Drive a car through a showroom window.', 'oneoff', hidden=True),
     _n('lets_go_bowling', "Let's Go Bowling", BRONZE, 'Rob the Kolt & Associates bowling alley and escape.', 'oneoff', hidden=True),
-    _s('personal_best', 'Personal Best', BRONZE, 'Max out Strength for both Jason and Lucia.', ('levels', 'muscle', 4), hidden=True),
+    _n('personal_best', 'Personal Best', BRONZE, 'Max out Strength for both Jason and Lucia.', 'gym', hidden=True),
     _n('actions_speak_louder', 'Actions Speak Louder', BRONZE, 'Reach 500 actions that change your Criminal Profile.', 'mirror', hidden=True),
     _n('bad_luck_i_guess', 'Bad Luck, I Guess', BRONZE, 'Succeed at something on a second attempt.', 'oneoff', hidden=True),
     _n('the_truth_is_out_there', 'The Truth Is Out There', BRONZE, 'Find a strange event in Leonida.', 'oneoff', hidden=True),
@@ -238,8 +249,9 @@ def read(b):
                 row['state'] = 'unknown'
             else:
                 regions, total = fog_state.get('regions'), fog_state.get('mapTotal')
-                row['state'] = 'done' if (regions is not None and total and regions >= total) else (
-                    'partial' if regions else 'none')
+                # a whole map, as the game writes it, also has every named region marked visited (fog.py)
+                whole = regions is not None and total and regions >= total and not fog_state.get('visitedMissing')
+                row['state'] = 'done' if whole else ('partial' if regions else 'none')
                 row['detail'] = {'value': regions, 'of': total, 'unit': 'count'}
         elif t.id == 'a_long_road' and overall is not None:        # not settable, but show the figure the game reads
             now = overall.get('stored') if overall.get('stored') is not None else overall.get('computed')

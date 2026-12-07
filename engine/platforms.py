@@ -790,6 +790,50 @@ def make_asav(jsav, keys, slot, version=X.XBOX, container=None, original=None, t
     return X.encode(bytes(jsav), head, keys, version)
 
 
+def newest(asav, jsav, keys, now=None):
+    """1.52.0: an edited save for VIctory or Whiplash (Xbox format), dated now, never earlier than its own time + 1, so
+    it is the newest save the game lists: Continue loads the newest (encsave.py), and the time a save keeps from the
+    game's first write made an edited save older than any save made after it (presidentsdaughter, 6 Dec 2026: her
+    edited Autosave kept the time of the save she opened, and the saves the game wrote after the import were from an
+    older, unedited state). Only the time, the header checksum and the integrity trailer change; the encrypted save
+    stays as it is. The result is decoded again and must give jsav back. An unchanged save isn't passed here: it goes
+    back as the game wrote it."""
+    h = X.parse_header(asav)
+    X.check_story_header(h, len(asav))
+    if h.version != X.XBOX or len(asav) != h.end:
+        raise PlatformError('platform_not_xbox', 'version %d' % h.version)
+    when = max(int(time.time() if now is None else now), h.time + 1)
+    head = bytearray(asav[:X.HDR])
+    struct.pack_into('<Q', head, X.OFF_TIME, when)
+    out = X._seal(head, asav[X.HDR:h.end - X.TAG], X._need(keys))
+    back, bh = X.decode(out, keys)
+    if back != bytes(jsav) or (bh.version, bh.slot, bh.time, bh.title) != (X.XBOX, h.slot, when, h.title):
+        raise PlatformError('xbox_verify_failed', 'the dated container does not give the save back')
+    return out
+
+
+def ps5_container(asav, jsav, keys, now=None):
+    """The save file as a PS5 keeps it inside a save image (sdimg_...), for a tool that mounts the image on a jailbroken
+    PS5 and replaces the file in it, such as Garlic Manager: the encrypted container, not the decrypted JSAV. asav is a
+    PS5 container (make_asav with version X.PS5). It gets the current time, never an earlier one than its own, as
+    Continue loads the newest save (encsave.py), and the Autosave is filled up to its fixed 2 MiB memory.dat. The result
+    is decoded again and must give jsav back. Returns (bytes, summary)."""
+    h = X.parse_header(asav)
+    X.check_story_header(h, len(asav))
+    if h.version != X.PS5:
+        raise PlatformError('platform_not_ps5', 'version %d' % h.version)
+    when = max(int(time.time() if now is None else now), h.time + 1)
+    head = bytearray(asav[:X.HDR])
+    struct.pack_into('<Q', head, X.OFF_TIME, when)
+    out = X._seal(head, asav[X.HDR:h.end - X.TAG], X._need(keys))
+    if h.slot == X.AUTOSAVE_SLOT:
+        out = X.to_ps5_autosave_file(out)
+    back, bh = X.decode(out, keys)
+    if back != bytes(jsav) or (bh.version, bh.slot, bh.time) != (X.PS5, h.slot, when):
+        raise PlatformError('xbox_verify_failed', 'the PS5 container does not give the save back')
+    return out, {'how': 'container', 'time': when}
+
+
 def _dirs_for(paths):
     out = set()
     for p in paths:
@@ -936,3 +980,28 @@ def xbox_zip(asav, slot, jsav, keys, readme=None):
     if data is None or X.decode(data, keys)[0] != bytes(jsav) or got.get('%s/%s' % (slot, X.BLOB_HEADER)) != X.save_game_header(data):
         raise PlatformError('xbox_verify_failed', 'the zip does not give the save back')
     return z, {'how': 'blobs'}
+
+
+def fit_slot(asav, keys, slot, expect=None):
+    """1.52.0: someone else's story save (any platform's ASAV container, a PS5 Autosave file too) made to fit one of
+    this player's Xbox slots, for the Xbox cloud transfer. What ties a save to its slot is in the ASAV header alone: the
+    slot's name (0x128), its number (0x15C) and the Autosave mark (0x150), with the header checksum over them; the
+    version becomes 2 (Xbox). The integrity trailer covers the header, so it is sealed again (with the game's own fixed
+    key values, the same for every player: no account or console is part of it). The encrypted game data is kept
+    byte for byte, so the save inside is exactly the one given; the title, time, list value and percentage stay. The
+    "Save Game Header" blob is made from the result (xboxsave.save_game_header) and has no slot field of its own.
+    expect: the JSAV the container must hold. The result is decoded again and must give the same save."""
+    h = X.parse_header(asav)
+    X.check_story_header(h, len(asav))
+    keys = X._need(keys)
+    before, _ = X.decode(asav, keys)
+    if expect is not None and before != bytes(expect):
+        raise PlatformError('xbox_container_mismatch', 'the container does not hold this save')
+    head = bytearray(retarget(asav[:X.HDR], slot))
+    struct.pack_into('<I', head, 4, X.XBOX)
+    out = X._seal(head, asav[X.HDR:h.end - X.TAG], keys)
+    after, ah = X.decode(out, keys)
+    if after != before or (ah.slot, ah.version, ah.index) != (slot, X.XBOX, int(slot[4:])) or \
+            (ah.autosave != 0) != (slot == X.AUTOSAVE_SLOT) or out[X.HDR:-X.TAG] != asav[X.HDR:h.end - X.TAG]:
+        raise PlatformError('xbox_verify_failed', 'the container moved to %s does not give the same save' % slot)
+    return out

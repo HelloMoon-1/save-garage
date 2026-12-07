@@ -163,11 +163,24 @@ class PlatformApi(unittest.TestCase):
         base = P.SAVES + P.container_folder('SARC0003') + '/v3/'
         self.assertEqual(got[base + '0'], self.xbox)
         # edited: the editor's save, the rest of the profile kept, settings and storage left to VIctory
+        self.assertFalse(out['summary']['dated'])
+        self.assertEqual(out['summary']['time'], X.parse_header(self.xbox).time)
         edited = self.save_edit(st, 4321)
+        before = int(time.time())
         out, data = self.export(st, target='victory')
         got = entries_of(data)
         self.assertFalse(out['summary']['unchanged'])
         self.assertEqual(X.decode(got[base + '0'], KEYS)[0], edited)
+        # 1.52.0: dated now, so the game lists it as the newest save; the README says how to check the import ran
+        h = X.parse_header(got[base + '0'])
+        self.assertTrue(out['summary']['dated'])
+        self.assertGreaterEqual(h.time, before)
+        self.assertGreater(h.time, X.parse_header(self.xbox).time)
+        self.assertEqual(X.read_save_game_header(got[base + '1'])['time'], h.time)
+        readme = got[P.README].decode('utf-8')
+        self.assertIn('backup before import', readme)
+        self.assertIn('Load Game and load this save (SARC0003, "(Test) Slam Dunk")', readme)
+        self.assertNotIn('\u2014', readme)
         auto = P.SAVES + P.container_folder('SARC0015') + '/v3/0'
         self.assertEqual(got[auto], self.auto)
         self.assertIn(P.SAVES + P.container_folder('Player') + '/v41/0', got)
@@ -242,6 +255,43 @@ class PlatformApi(unittest.TestCase):
         out, data = self.export(st, target='victory', base=prof['id'])
         h = X.parse_header(entries_of(data)[P.SAVES + P.container_folder('SARC0003') + '/v3/0'])
         self.assertEqual((out['summary']['header'], h.title), ('template', '(Test) Slam Dunk'))
+
+    def test_the_file_a_jailbroken_ps5_keeps(self):
+        # ps5-container: the container inside the PS5's save image, for Garlic Manager, where the game doesn't load a JSAV
+        self.with_keys()
+        info, st = self.open('Save Game Data', self.auto)
+        before = int(time.time())
+        out, data = self.export(st, target='ps5-container')
+        h, was = X.parse_header(data), X.parse_header(self.auto)
+        self.assertEqual((out['name'], out['mode'], out['summary']['unchanged']), ('memory.dat', 'container', True))
+        self.assertEqual((len(data), h.version, h.slot, h.title, h.autosave), (X.PS5_AUTOSAVE_SIZE, X.PS5, 'SARC0015', was.title, was.autosave))
+        self.assertGreaterEqual(h.time, before)
+        self.assertGreater(h.time, was.time)
+        self.assertEqual(X.decode(data, KEYS)[0], X.decode(self.auto, KEYS)[0])
+        self.assertEqual(data[X.HDR:h.end - X.TAG], self.auto[X.HDR:was.end - X.TAG])      # the game's own encrypted bytes
+        self.assertEqual(data[h.end:], bytes(len(data) - h.end))
+        # into a manual slot: named and numbered for it, and ending where the container does
+        out, data = self.export(st, target='ps5-container', slot='SARC0002')
+        h = X.parse_header(data)
+        self.assertEqual((out['name'], h.slot, h.index, h.autosave, len(data)), ('SARC0002', 'SARC0002', 2, 0, h.end))
+        self.assertEqual(X.decode(data, KEYS)[0], X.decode(self.auto, KEYS)[0])
+        # an Autosave that would not fit is refused, as for every other way to a PS5
+        with patch.object(app.savedit, 'AUTOSAVE_MAX', 10):
+            code, e = self.export(st, target='ps5-container')
+        self.assertEqual((code, e['error']), (409, 'save_autosave_too_big'))
+        app.close_decrypted(st['selectionId'])
+        # an edited manual save: the edit is in it
+        info, st = self.open('Save Game Data', self.xbox)
+        edited = self.save_edit(st, 4321)
+        out, data = self.export(st, target='ps5-container')
+        h = X.parse_header(data)
+        self.assertEqual((out['name'], out['summary']['unchanged'], h.version, len(data)), ('SARC0003', False, X.PS5, h.end))
+        self.assertEqual(X.decode(data, KEYS)[0], edited)
+
+    def test_a_ps5_container_needs_the_key_file(self):
+        info, st = self.open('SARC0003', self.jsav)
+        code, e = self.export(st, target='ps5-container')
+        self.assertEqual((code, e['error']), (409, 'xbox_keys_missing'))
 
     def test_a_save_of_the_ps5_download(self):
         self.with_keys()
